@@ -11,9 +11,10 @@ use crossbeam_channel::*;
 
 use http::{Request, Response as HttpResponse};
 use jni::{
-  JNIEnv,
+  Env,
   errors::Result as JniResult,
-  objects::{GlobalRef, JClass, JObject},
+  jni_sig, jni_str,
+  objects::{Global, JClass, JObject},
 };
 use ndk::looper::ThreadLooper;
 use raw_window_handle::HasWindowHandle;
@@ -37,7 +38,7 @@ static COUNTER: Counter = Counter::new();
 const MAIN_PIPE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Context<'a, 'b> {
-  pub env: &'a mut JNIEnv<'b>,
+  pub env: &'a mut Env<'b>,
   pub activity: &'a JObject<'b>,
   pub webview: &'a JObject<'b>,
 }
@@ -103,7 +104,7 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
 
 /// Sets up the necessary logic for wry to be able to create the webviews later.
 ///
-/// This function must be run on the thread where the [`JNIEnv`] is registered and the looper is local,
+/// This function must be run on the thread where the [`Env`] is registered and the looper is local,
 /// hence the requirement for a [`ThreadLooper`].
 ///
 /// When used with tao, this is usually passed in like
@@ -111,16 +112,14 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
 /// to fill in `on_activity_create` which is run at the end of `onCreate` of an activiy
 pub unsafe fn android_setup(
   package: &str,
-  mut env: JNIEnv,
+  env: &mut Env,
   _looper: &ThreadLooper,
-  activity: GlobalRef,
+  activity: Global<JObject<'static>>,
 ) {
   PACKAGE.get_or_init(|| package.to_string());
 
-  let vm = env.get_java_vm().unwrap();
-
   let activity_id = env
-    .call_method(activity.as_obj(), "getId", "()I", &[])
+    .call_method(&activity, jni_str!("getId"), jni_sig!("()I"), &[])
     .unwrap()
     .i()
     .unwrap();
@@ -128,8 +127,8 @@ pub unsafe fn android_setup(
   let window_manager = env
     .call_method(
       &activity,
-      "getWindowManager",
-      "()Landroid/view/WindowManager;",
+      jni_str!("getWindowManager"),
+      jni_sig!("()Landroid/view/WindowManager;"),
       &[],
     )
     .unwrap()
@@ -137,7 +136,7 @@ pub unsafe fn android_setup(
     .unwrap();
   let window_manager = env.new_global_ref(window_manager).unwrap();
 
-  register_activity_proxy(vm, activity_id, activity, window_manager);
+  register_activity_proxy(activity_id, activity, window_manager);
 
   // We don't always destroy the rust window when `onDestroy` if it's caused by a configuration change.
   // This is used to re-create the webview to match in that case.
@@ -175,9 +174,8 @@ impl InnerWebView {
       }
       _ => return Err(Error::UnsupportedWindowHandle),
     };
-    let window_manager = unsafe { JObject::from_raw(window_manager.as_ptr().cast()) };
-    let activity_id =
-      activity_id_for_window_manager(window_manager).expect("no available activity");
+    let activity_id = activity_id_for_window_manager(window_manager.as_ptr().cast())
+      .expect("no available activity");
     let WebViewAttributes {
       url,
       html,
@@ -527,7 +525,7 @@ impl JniHandle {
   /// Provided function will be provided with the jni evironment, Android activity and WebView
   pub fn exec<F>(&self, func: F)
   where
-    F: FnOnce(&mut JNIEnv, &JObject, &JObject) + Send + 'static,
+    F: FnOnce(&mut Env, &JObject, &JObject) + Send + 'static,
   {
     MainPipe::send(self.activity_id, WebViewMessage::Jni(Box::new(func)));
   }
@@ -549,7 +547,7 @@ pub fn platform_webview_version() -> Result<String> {
 
 /// Finds a class in the project scope.
 pub fn find_class<'a>(
-  env: &mut JNIEnv<'a>,
+  env: &mut Env<'a>,
   activity: &JObject<'_>,
   name: String,
 ) -> JniResult<JClass<'a>> {
@@ -557,12 +555,12 @@ pub fn find_class<'a>(
   let my_class = env
     .call_method(
       activity,
-      "getAppClass",
-      "(Ljava/lang/String;)Ljava/lang/Class;",
+      jni_str!("getAppClass"),
+      jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
       &[(&class_name).into()],
     )?
     .l()?;
-  Ok(my_class.into())
+  env.cast_local::<JClass>(my_class)
 }
 
 /// Dispatch a closure to run on the Android context.
@@ -571,7 +569,7 @@ pub fn find_class<'a>(
 /// The activity is null too when there is none, for example after the last one was destroyed.
 pub fn dispatch<F>(func: F)
 where
-  F: FnOnce(&mut JNIEnv, &JObject, &JObject) + Send + 'static,
+  F: FnOnce(&mut Env, &JObject, &JObject) + Send + 'static,
 {
   MainPipe::send(
     first_activity_id().unwrap_or_default(),

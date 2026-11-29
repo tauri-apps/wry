@@ -193,7 +193,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 crossbeam-channel = "0.5"
 sha2 = "0.11"
 base64 = "0.23"
-jni = "0.21"
+jni = "0.22.2"
 ndk = "0.9"
 tao-macros = "0.1.4"
 libc = "0.2"
