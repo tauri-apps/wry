@@ -81,11 +81,10 @@ impl Drop for InnerWebView {
       drop(drag_drop_controller);
     }
     let _ = unsafe { self.controller.Close() };
-    if self.is_child {
-      let _ = unsafe { DestroyWindow(self.hwnd) };
-    } else {
+    if !self.is_child {
       unsafe { Self::dettach_parent_subclass(*self.parent.borrow()) }
     }
+    let _ = unsafe { DestroyWindow(self.hwnd) };
   }
 }
 
