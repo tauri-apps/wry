@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.58.3]
+
+- [`58793d6`](https://github.com/tauri-apps/wry/commit/58793d6e882a848145e34e2c5612950f4c9de6c6) ([#1976](https://github.com/tauri-apps/wry/pull/1976) by [@ShianMike](https://github.com/tauri-apps/wry/../../ShianMike)) On Windows, release the native container when a webview that fills its host window is dropped.
+
 ## [0.58.2]
 
 - [`8aa6a5c`](https://github.com/tauri-apps/wry/commit/8aa6a5c4c75a0a2296f9ba81e88c9f86265000c3) ([#1966](https://github.com/tauri-apps/wry/pull/1966) by [@Legend-Master](https://github.com/tauri-apps/wry/../../Legend-Master)) Fix Android code merge conflict in last version (v0.58.1)
