@@ -822,7 +822,9 @@ impl InnerWebView {
         if let Some(callback) = callback {
           let handler = block2::RcBlock::new(move |val: *mut AnyObject, _err: *mut NSError| {
             #[cfg(feature = "tracing")]
-            span.lock().unwrap().take();
+            if let Ok(mut guard) = span.lock() {
+              guard.take();
+            }
 
             #[cfg(feature = "tracing")]
             if !_err.is_null() {
@@ -830,21 +832,7 @@ impl InnerWebView {
               tracing::debug!("Exception during script eval: {description}");
             }
 
-            let mut result = String::new();
-
-            if !val.is_null() {
-              let json_ns_data = NSJSONSerialization::dataWithJSONObject_options_error(
-                &*val,
-                objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
-              )
-              .unwrap();
-              let json_string = NSString::alloc();
-              let json_string =
-                NSString::initWithData_encoding(json_string, &json_ns_data, NSUTF8StringEncoding)
-                  .unwrap();
-
-              result = json_string.to_string();
-            }
+            let result = eval_result_to_json_string(val);
 
             callback(result);
           });
@@ -856,7 +844,9 @@ impl InnerWebView {
           #[cfg(feature = "tracing")]
           let handler = Some(block2::RcBlock::new(
             move |_val: *mut AnyObject, _err: *mut NSError| {
-              span.lock().unwrap().take();
+              if let Ok(mut guard) = span.lock() {
+                guard.take();
+              }
               #[cfg(feature = "tracing")]
               if !_err.is_null() {
                 let description = (*_err).localizedDescription().to_string();
@@ -1608,5 +1598,153 @@ unsafe fn wait_for_blocking_operation<T>(rx: std::sync::mpsc::Receiver<T>) -> Re
     let mode = ns_string!("NSDefaultRunLoopMode");
 
     rl.acceptInputForMode_beforeDate(mode, &limit_date);
+  }
+}
+
+/// Serialize a `WKWebView` `evaluateJavaScript` result into a JSON string without panicking or
+/// allowing Objective-C exceptions to escape the completion block.
+///
+/// `NSJSONSerialization::dataWithJSONObject_options_error` can return `Err(NSError)` when an
+/// `NSString` contains unpaired UTF-16 surrogates, and throws `NSInvalidArgumentException` for
+/// non-JSON Foundation types (`NSDate`, `NaN`/`Infinity`, non-string dictionary keys, etc.).
+unsafe fn eval_result_to_json_string(val: *mut AnyObject) -> String {
+  if val.is_null() {
+    return String::new();
+  }
+
+  let val_ref = unsafe { &*val };
+  let serialized = objc2::exception::catch(AssertUnwindSafe(|| {
+    // Wrap `val_ref` in a single-element NSArray so `isValidJSONObject` validates both container
+    // types and top-level JSON fragments (NSString, NSNumber, NSNull) without throwing.
+    let wrapped = NSArray::from_slice(&[val_ref]);
+    if !unsafe { NSJSONSerialization::isValidJSONObject(&wrapped) } {
+      #[cfg(feature = "tracing")]
+      tracing::debug!("Script eval result is not valid JSON");
+      return String::new();
+    }
+
+    let Ok(json_ns_data) = (unsafe {
+      NSJSONSerialization::dataWithJSONObject_options_error(
+        val_ref,
+        objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
+      )
+    }) else {
+      #[cfg(feature = "tracing")]
+      tracing::debug!("Failed to serialize script eval result to JSON");
+      return String::new();
+    };
+
+    let json_string = NSString::alloc();
+    let Some(json_string) =
+      NSString::initWithData_encoding(json_string, &json_ns_data, NSUTF8StringEncoding)
+    else {
+      #[cfg(feature = "tracing")]
+      tracing::debug!("Failed to decode serialized JSON bytes as UTF-8");
+      return String::new();
+    };
+
+    json_string.to_string()
+  }));
+
+  #[cfg(feature = "tracing")]
+  if serialized.is_err() {
+    tracing::debug!("Objective-C exception while serializing script eval result");
+  }
+
+  serialized.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod eval_serialization_tests {
+  use super::eval_result_to_json_string;
+  use objc2::runtime::AnyObject;
+  use objc2_foundation::{NSDate, NSDictionary, NSNumber, NSString};
+  use std::ptr::NonNull;
+
+  fn as_any_mut<T>(obj: &T) -> *mut AnyObject {
+    (obj as *const T as *const AnyObject).cast_mut()
+  }
+
+  #[test]
+  fn handles_null_and_valid_json_values() {
+    assert_eq!(
+      unsafe { eval_result_to_json_string(std::ptr::null_mut()) },
+      ""
+    );
+
+    let s = NSString::from_str("hello 🚀");
+    assert_eq!(
+      unsafe { eval_result_to_json_string(as_any_mut(&*s)) },
+      "\"hello 🚀\""
+    );
+
+    let n = NSNumber::new_i64(42);
+    assert_eq!(unsafe { eval_result_to_json_string(as_any_mut(&*n)) }, "42");
+
+    let b = NSNumber::new_bool(true);
+    assert_eq!(
+      unsafe { eval_result_to_json_string(as_any_mut(&*b)) },
+      "true"
+    );
+
+    let key = NSString::from_str("title");
+    let val = NSString::from_str("ok");
+    let dict = NSDictionary::from_slices(&[&*key], &[&*val]);
+    assert_eq!(
+      unsafe { eval_result_to_json_string(as_any_mut(&*dict)) },
+      "{\"title\":\"ok\"}"
+    );
+  }
+
+  #[test]
+  fn avoids_panic_on_unpaired_utf16_surrogates() {
+    let mut high_units: [u16; 2] = [b'A' as u16, 0xD83D];
+    let high_str = unsafe {
+      NSString::stringWithCharacters_length(
+        NonNull::new(high_units.as_mut_ptr()).unwrap(),
+        high_units.len(),
+      )
+    };
+    assert_eq!(
+      unsafe { eval_result_to_json_string(as_any_mut(&*high_str)) },
+      ""
+    );
+
+    let mut low_units: [u16; 2] = [0xDE00, b'B' as u16];
+    let low_str = unsafe {
+      NSString::stringWithCharacters_length(
+        NonNull::new(low_units.as_mut_ptr()).unwrap(),
+        low_units.len(),
+      )
+    };
+    let key = NSString::from_str("text");
+    let dict = NSDictionary::from_slices(&[&*key], &[&*low_str]);
+    assert_eq!(
+      unsafe { eval_result_to_json_string(as_any_mut(&*dict)) },
+      ""
+    );
+  }
+
+  #[test]
+  fn avoids_objc_exception_on_non_json_types() {
+    let nan = NSNumber::new_f64(f64::NAN);
+    assert_eq!(unsafe { eval_result_to_json_string(as_any_mut(&*nan)) }, "");
+
+    let inf = NSNumber::new_f64(f64::INFINITY);
+    assert_eq!(unsafe { eval_result_to_json_string(as_any_mut(&*inf)) }, "");
+
+    let date = NSDate::new();
+    assert_eq!(
+      unsafe { eval_result_to_json_string(as_any_mut(&*date)) },
+      ""
+    );
+
+    let num_key = NSNumber::new_i64(1);
+    let val = NSString::from_str("a");
+    let bad_dict = NSDictionary::from_slices(&[&*num_key], &[&*val]);
+    assert_eq!(
+      unsafe { eval_result_to_json_string(as_any_mut(&*bad_dict)) },
+      ""
+    );
   }
 }
