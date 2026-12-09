@@ -2,16 +2,16 @@ workspace = {}
 
 [package]
 name = "wry"
-version = "0.56.0"
+version = "0.58.2"
 authors = ["Tauri Programme within The Commons Conservancy"]
-edition = "2021"
+edition = "2024"
 license = "Apache-2.0 OR MIT"
 description = "Cross-platform WebView rendering library"
 readme = "README.md"
 repository = "https://github.com/tauri-apps/wry"
 documentation = "https://docs.rs/wry"
 categories = ["gui"]
-rust-version = "1.77"
+rust-version = "1.92"
 exclude = ["/.changes", "/.github", "/audits", "/wry-logo.svg"]
 
 [package.metadata.docs.rs]
@@ -41,7 +41,6 @@ tracing = ["dep:tracing"]
 
 [dependencies]
 tracing = { version = "0.1", optional = true }
-once_cell = "1"
 thiserror = "2.0"
 http = "1.1"
 raw-window-handle = { version = "0.6", features = ["std"] }
@@ -49,29 +48,27 @@ dpi = "0.1"
 cookie = "0.18"
 
 [target.'cfg(all(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"), not(target_env = "ohos")))'.dependencies]
-javascriptcore-rs = { version = "=1.1.2", features = [
-  "v2_28",
-], optional = true }
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"], optional = true }
-webkit2gtk-sys = { version = "=2.0.2", optional = true }
-gtk = { version = "0.18", optional = true }
-soup3 = { version = "0.5", optional = true }
+javascriptcore-rs = { version = "2", features = ["v2_28"], optional = true }
+webkit2gtk = { version = "3", features = ["v2_38"], optional = true }
+webkit2gtk-sys = { version = "3", optional = true }
+gtk = { version = "0.19.0", optional = true }
+soup3 = { version = "0.9.0", optional = true }
 x11-dl = { version = "2.21", optional = true }
-gdkx11 = { version = "0.18", optional = true }
+gdkx11 = { version = "0.19.0", optional = true }
 percent-encoding = "2.3"
-dirs = "6"
+dirs = "7"
 
 [target."cfg(any(target_os = \"linux\", target_os = \"dragonfly\", target_os = \"freebsd\", target_os = \"openbsd\", target_os = \"netbsd\"))".dev-dependencies]
 x11-dl = { version = "2.21" }
 
 [target."cfg(target_os = \"windows\")".dependencies]
-webview2-com = "0.38"
+webview2-com = "0.39"
 windows-version = "0.1"
-windows-core = "0.61"
+windows-core = "0.62"
 dunce = "1"
 
 [target."cfg(target_os = \"windows\")".dependencies.windows]
-version = "0.61"
+version = "0.62"
 features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -91,7 +88,7 @@ features = [
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 url = "2.5"
-dirs = "6"
+dirs = "7"
 block2 = "0.6"
 objc2 = { version = "0.6.4", features = [
   "exception",
@@ -155,6 +152,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSValue",
   "NSRange",
   "NSRunLoop",
+  "NSURLResponse",
 ] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -168,6 +166,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
   "UIApplication",
   "UIEvent",
   "UIColor",
+  "UIInterface",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -192,35 +191,41 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 
 [target."cfg(target_os = \"android\")".dependencies]
 crossbeam-channel = "0.5"
-sha2 = "0.10"
-base64 = "0.22"
+sha2 = "0.11"
+base64 = "0.23"
 jni = "0.21"
 ndk = "0.9"
 tao-macros = "0.1.4"
 libc = "0.2"
-dom_query = { version = "0.28.0", default-features = false }
+dom_query = { version = "0.30.0", default-features = false }
+
+[target.'cfg(target_vendor = "apple")'.build-dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSProcessInfo",
+] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 # openharmony-ability = { version = "0.3.0", features = ["webview"] }
 # openharmony-ability-derive = { version = "0.3.0" }
-openharmony-ability = { git = "https://github.com/harmony-contrib/openharmony-ability.git", features = ["webview"] }
-openharmony-ability-derive = { git = "https://github.com/harmony-contrib/openharmony-ability.git" }
+openharmony-ability = { git = "https://github.com/harmony-contrib/openharmony-ability.git", rev = "295a276a699ba2352addc69b8cacb6acd3be6ab1", features = ["webview"] }
+openharmony-ability-derive = { git = "https://github.com/harmony-contrib/openharmony-ability.git", rev = "295a276a699ba2352addc69b8cacb6acd3be6ab1" }
 
 
 [dev-dependencies]
 pollster = "1.0.0"
-tao = "0.36"
+tao = "0.38"
 wgpu = "23"
 winit = "0.30"
-getrandom = "0.3"
+getrandom = "0.4"
 http-range = "0.1"
 percent-encoding = "2.3"
-glow = "0.16.0"
-libloading = "0.8.9"
+glow = "0.18.0"
+libloading = "0.9.0"
 # For unit testing `inject_initialization_scripts` since we can't do it easily on Android
-sha2 = "0.10"
-base64 = "0.22"
-dom_query = { version = "0.28.0", default-features = false }
+sha2 = "0.11"
+base64 = "0.23"
+dom_query = { version = "0.30.0", default-features = false }
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

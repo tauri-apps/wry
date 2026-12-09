@@ -3,24 +3,23 @@
 // SPDX-License-Identifier: MIT
 
 use http::{
-  header::{HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE},
   Request,
+  header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue},
 };
 use jni::errors::Result as JniResult;
 pub use jni::{
-  self,
+  self, JNIEnv,
   objects::{GlobalRef, JClass, JMap, JObject, JString},
   sys::{jboolean, jint, jobject, jstring},
-  JNIEnv,
 };
 pub use ndk;
 use ndk::looper::{FdEvent, ThreadLooper};
 use std::os::fd::{AsFd, AsRawFd};
 
 use super::{
-  main_pipe::{MainPipe, MAIN_PIPE},
-  ASSET_LOADER_DOMAIN, EVAL_CALLBACKS, IPC, ON_LOAD_HANDLER, PERMISSION_HANDLER, REQUEST_HANDLER,
-  TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE, WITH_ASSET_LOADER,
+  ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, IPC, ON_LOAD_HANDLER,
+  PERMISSION_HANDLER, REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE,
+  main_pipe::{MAIN_PIPE, MainPipe},
 };
 
 use crate::{PageLoadEvent, PermissionKind, PermissionResponse};
@@ -56,17 +55,17 @@ macro_rules! android_binding {
       $domain,
       $package,
       Rust,
-      withAssetLoader,
+      assetLoaderDomain,
       [JString],
-      jboolean
+      jstring
     );
     android_fn!(
       $domain,
       $package,
       Rust,
-      assetLoaderDomain,
+      customProtocolHosts,
       [JString],
-      jstring
+      jobject
     );
     android_fn!(
       $domain,
@@ -275,24 +274,26 @@ fn handle_request(
 
 #[allow(non_snake_case)]
 pub unsafe fn onFirstActivityCreateWry(env: JNIEnv, _: JClass) {
-  let mut main_pipe = MainPipe { env };
+  unsafe {
+    let mut main_pipe = MainPipe { env };
 
-  let looper = ThreadLooper::for_thread().unwrap();
+    let looper = ThreadLooper::for_thread().unwrap();
 
-  looper
-    .add_fd_with_callback(MAIN_PIPE[0].as_fd(), FdEvent::INPUT, move |fd, _event| {
-      let mut buf = [0u8];
-      if libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len())
-        == buf.len() as libc::ssize_t
-      {
-        // unregister itself on errors
-        main_pipe.recv().is_ok()
-      } else {
-        // unregister itself
-        false
-      }
-    })
-    .unwrap();
+    looper
+      .add_fd_with_callback(MAIN_PIPE[0].as_fd(), FdEvent::INPUT, move |fd, _event| {
+        let mut buf = [0u8];
+        if libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len())
+          == buf.len() as libc::ssize_t
+        {
+          // unregister itself on errors
+          main_pipe.recv().is_ok()
+        } else {
+          // unregister itself
+          false
+        }
+      })
+      .unwrap();
+  }
 }
 
 #[allow(non_snake_case)]
@@ -392,7 +393,7 @@ pub unsafe fn onEval(mut env: JNIEnv, _: JClass, _webview_id: JString, id: jint,
         .get_or_init(Default::default)
         .lock()
         .unwrap()
-        .get(&id)
+        .remove(&id)
       {
         cb(result.into());
       }
@@ -418,7 +419,13 @@ pub unsafe fn ipc(mut env: JNIEnv, _: JClass, webview_id: JString, url: JString,
       let body = body.to_string_lossy().to_string();
       let webview_id = webview_id.to_string_lossy().to_string();
       if let Some(ipc) = IPC.lock().unwrap().get(&webview_id) {
-        (ipc.handler)(Request::builder().uri(url).body(body).unwrap())
+        match Request::builder().uri(url).body(body) {
+          Ok(request) => (ipc.handler)(request),
+          Err(_error) => {
+            #[cfg(feature = "tracing")]
+            tracing::warn!("WebView received invalid IPC request: {_error}")
+          }
+        }
       }
     }
     (Err(_e), _, _) | (_, Err(_e), _) | (_, _, Err(_e)) => {
@@ -446,30 +453,33 @@ pub unsafe fn handleReceivedTitle(mut env: JNIEnv, _: JClass, webview_id: JStrin
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn withAssetLoader(mut env: JNIEnv, _: JClass, webview_id: JString) -> jboolean {
-  let Ok(webview_id) = env.get_string(&webview_id) else {
-    return false.into();
-  };
-  let webview_id = webview_id.to_str().unwrap_or_default();
-  (*WITH_ASSET_LOADER
-    .lock()
-    .unwrap()
-    .get(webview_id)
-    .unwrap_or(&false))
-  .into()
+pub unsafe fn assetLoaderDomain(env: JNIEnv, _: JClass, webview_id: JString) -> jstring {
+  fn asset_loader_domain_inner(mut env: JNIEnv, webview_id: JString) -> Option<jstring> {
+    let webview_id = env.get_string(&webview_id).ok()?;
+    let webview_id = webview_id.to_str().ok()?;
+    let asset_loader_domain = ASSET_LOADER_DOMAIN.lock().unwrap();
+    let domain = asset_loader_domain.get(webview_id)?;
+    Some(env.new_string(domain).unwrap().as_raw())
+  }
+  asset_loader_domain_inner(env, webview_id).unwrap_or_else(|| (*JObject::null()).into())
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn assetLoaderDomain(mut env: JNIEnv, _: JClass, webview_id: JString) -> jstring {
-  let Ok(webview_id) = env.get_string(&webview_id) else {
-    return env.new_string("wry.assets").unwrap().as_raw();
-  };
-  let webview_id = webview_id.to_str().unwrap_or_default();
-  if let Some(domain) = ASSET_LOADER_DOMAIN.lock().unwrap().get(webview_id) {
-    env.new_string(domain).unwrap().as_raw()
-  } else {
-    env.new_string("wry.assets").unwrap().as_raw()
+pub unsafe fn customProtocolHosts(mut env: JNIEnv, _: JClass, webview_id: JString) -> jobject {
+  fn custom_protocol_hosts_inner(env: &mut JNIEnv, webview_id: JString) -> Option<jobject> {
+    let webview_id: String = env.get_string(&webview_id).ok()?.into();
+    let custom_protocol_hosts = CUSTOM_PROTOCOL_HOSTS.lock().unwrap();
+    let hosts = custom_protocol_hosts.get(&webview_id)?;
+    let array = env
+      .new_object_array(hosts.len() as jint, "java/lang/String", JObject::null())
+      .ok()?;
+    for (i, host) in hosts.iter().enumerate() {
+      let host = env.new_string(host).ok()?;
+      env.set_object_array_element(&array, i as jint, host).ok()?;
+    }
+    Some(array.as_raw())
   }
+  custom_protocol_hosts_inner(&mut env, webview_id).unwrap_or_else(|| JObject::null().as_raw())
 }
 
 #[allow(non_snake_case)]

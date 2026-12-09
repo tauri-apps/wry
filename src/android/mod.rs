@@ -2,34 +2,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use super::{PageLoadEvent, WebViewAttributes, RGBA};
+use super::{PageLoadEvent, RGBA, WebViewAttributes};
 use crate::{
-  custom_protocol_workaround, inject_initialization_scripts::inject_scripts_into_html, Error,
-  PermissionKind, PermissionResponse, RequestAsyncResponder, Result,
+  Error, PermissionKind, PermissionResponse, RequestAsyncResponder, Result,
+  custom_protocol_workaround, inject_initialization_scripts::inject_scripts_into_html,
 };
 use crossbeam_channel::*;
 
 use http::{Request, Response as HttpResponse};
 use jni::{
+  JNIEnv,
   errors::Result as JniResult,
   objects::{GlobalRef, JClass, JObject},
-  JNIEnv,
 };
 use ndk::looper::ThreadLooper;
-use once_cell::sync::{Lazy, OnceCell};
 use raw_window_handle::HasWindowHandle;
 use std::{
   borrow::Cow,
   collections::HashMap,
-  sync::{mpsc::channel, Arc, Mutex},
+  sync::{Arc, LazyLock, Mutex, OnceLock, mpsc::channel},
   time::Duration,
 };
 
 pub(crate) mod binding;
 mod main_pipe;
 use main_pipe::{
-  activity_id_for_window_manager, first_activity_id, register_activity_proxy, ActivityId,
-  CreateWebViewAttributes, MainPipe, WebViewMessage,
+  ActivityId, CreateWebViewAttributes, MainPipe, WebViewMessage, activity_id_for_window_manager,
+  first_activity_id, register_activity_proxy,
 };
 
 use crate::util::Counter;
@@ -44,15 +43,16 @@ pub struct Context<'a, 'b> {
 }
 
 type WebviewId = String;
+type CustomProtocolHosts = Vec<String>;
 
 macro_rules! define_static_handlers {
   ($($key: ident, $var:ident = $type_name:ident);+ $(;)?) => {
-    $(static $var: Lazy<Mutex<HashMap<$key, $type_name>>> = Lazy::new(||Mutex::new(HashMap::new()));)*
+    $(static $var: LazyLock<Mutex<HashMap<$key, $type_name>>> = LazyLock::new(||Mutex::new(HashMap::new()));)*
   };
 
   ($($var:ident = $type_name:ident { $($fields:ident:$types:ty),+ $(,)? });+ $(;)?) => {
     $(
-    static $var: Lazy<Mutex<HashMap<WebviewId, $type_name>>> = Lazy::new(||Mutex::new(HashMap::new()));
+    static $var: LazyLock<Mutex<HashMap<WebviewId, $type_name>>> = LazyLock::new(||Mutex::new(HashMap::new()));
     struct $type_name {
       $($fields: $types,)*
     }
@@ -77,17 +77,17 @@ define_static_handlers! {
   PERMISSION_HANDLER = UnsafePermissionHandler { handler: Box<dyn Fn(PermissionKind) -> PermissionResponse> };
 }
 define_static_handlers! {
-  WebviewId, WITH_ASSET_LOADER = bool;
   WebviewId, ASSET_LOADER_DOMAIN = String;
+  WebviewId, CUSTOM_PROTOCOL_HOSTS = CustomProtocolHosts;
   ActivityId, WEBVIEW_ATTRIBUTES = CreateWebViewAttributes;
 }
 
-static PACKAGE: OnceCell<String> = OnceCell::new();
+static PACKAGE: OnceLock<String> = OnceLock::new();
 
 type EvalCallback = Box<dyn Fn(String) + Send + 'static>;
 
 static EVAL_ID_GENERATOR: Counter = Counter::new();
-static EVAL_CALLBACKS: OnceCell<Mutex<HashMap<i32, EvalCallback>>> = OnceCell::new();
+static EVAL_CALLBACKS: OnceLock<Mutex<HashMap<i32, EvalCallback>>> = OnceLock::new();
 
 pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
   WEBVIEW_ATTRIBUTES.lock().unwrap().remove(&activity_id);
@@ -97,8 +97,8 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
   URL_LOADING_OVERRIDE.lock().unwrap().remove(webview_id);
   ON_LOAD_HANDLER.lock().unwrap().remove(webview_id);
   PERMISSION_HANDLER.lock().unwrap().remove(webview_id);
-  WITH_ASSET_LOADER.lock().unwrap().remove(webview_id);
   ASSET_LOADER_DOMAIN.lock().unwrap().remove(webview_id);
+  CUSTOM_PROTOCOL_HOSTS.lock().unwrap().remove(webview_id);
 }
 
 /// Sets up the necessary logic for wry to be able to create the webviews later.
@@ -139,6 +139,9 @@ pub unsafe fn android_setup(
 
   register_activity_proxy(vm, activity_id, activity, window_manager);
 
+  // We don't always destroy the rust window when `onDestroy` if it's caused by a configuration change.
+  // This is used to re-create the webview to match in that case.
+  // See https://developer.android.com/guide/topics/resources/runtime-changes
   if let Some(webview_attributes) = WEBVIEW_ATTRIBUTES.lock().unwrap().get(&activity_id) {
     MainPipe::send(
       activity_id,
@@ -194,16 +197,32 @@ impl InnerWebView {
 
     let super::PlatformSpecificWebViewAttributes {
       on_webview_created,
-      with_asset_loader,
       asset_loader_domain,
       https_scheme,
+      custom_protocol_hosts: mapped_hosts,
     } = pl_attrs;
+
+    if asset_loader_domain.is_some() && !mapped_hosts.is_empty() {
+      return Err(Error::InvalidCustomProtocolHost(
+        "custom protocol hosts cannot be combined with `with_asset_loader`".into(),
+      ));
+    }
+    custom_protocol_workaround::validate_mappings(&mapped_hosts, |protocol| {
+      custom_protocols.contains_key(protocol)
+    })
+    .map_err(Error::InvalidCustomProtocolHost)?;
 
     let http_or_https = if https_scheme { "https" } else { "http" };
 
     let url = if let Some(mut url) = url {
       if let Some((protocol, _)) = url.split_once("://") {
-        if custom_protocols.contains_key(protocol) {
+        if let Some((_, host)) = mapped_hosts.iter().find(|(mapped, _)| mapped == protocol) {
+          if let Some(mapped_url) =
+            custom_protocol_workaround::apply_mapped_host(&url, protocol, host)
+          {
+            url = mapped_url;
+          }
+        } else if custom_protocols.contains_key(protocol) {
           url = custom_protocol_workaround::apply_uri_work_around(&url, http_or_https, protocol)
         }
       }
@@ -218,10 +237,6 @@ impl InnerWebView {
       .map(|id| id.to_string())
       .unwrap_or_else(|| COUNTER.next().to_string());
 
-    WITH_ASSET_LOADER
-      .lock()
-      .unwrap()
-      .insert(id.clone(), with_asset_loader);
     if let Some(domain) = asset_loader_domain {
       ASSET_LOADER_DOMAIN
         .lock()
@@ -229,27 +244,41 @@ impl InnerWebView {
         .insert(id.clone(), domain);
     }
 
+    if !mapped_hosts.is_empty() {
+      CUSTOM_PROTOCOL_HOSTS.lock().unwrap().insert(
+        id.clone(),
+        mapped_hosts.iter().map(|(_, host)| host.clone()).collect(),
+      );
+    }
+
     let initialization_scripts_ = initialization_scripts.clone();
     REQUEST_HANDLER.lock().unwrap().insert(
       id.clone(),
       UnsafeRequestHandler::new(Arc::new(
         move |webview_id, mut request, is_document_start_script_enabled| {
-          let uri = request.uri().to_string();
-          let (custom_protocol, custom_protocol_handler) =
-            custom_protocols.iter().find(|(protocol, _)| {
-              custom_protocol_workaround::is_work_around_uri(&uri, http_or_https, protocol)
-            })?;
+          let custom_protocol_handler = if let Some((protocol, canonical)) =
+            custom_protocol_workaround::match_mapped_host(request.uri(), &mapped_hosts)
+          {
+            *request.uri_mut() = canonical;
+            custom_protocols.get(protocol)?
+          } else {
+            let uri = request.uri().to_string();
+            let (custom_protocol, custom_protocol_handler) =
+              custom_protocols.iter().find(|(protocol, _)| {
+                !mapped_hosts.iter().any(|(mapped, _)| mapped == *protocol)
+                  && custom_protocol_workaround::is_work_around_uri(&uri, http_or_https, protocol)
+              })?;
 
-          let uri_res = custom_protocol_workaround::revert_uri_work_around(
-            &uri,
-            http_or_https,
-            custom_protocol,
-          )
-          .parse();
+            let uri_res =
+              custom_protocol_workaround::revert_uri_work_around(&uri, http_or_https, custom_protocol)
+                .parse();
 
-          if let Ok(uri) = uri_res {
-            *request.uri_mut() = uri;
-          }
+            if let Ok(uri) = uri_res {
+              *request.uri_mut() = uri;
+            }
+
+            custom_protocol_handler
+          };
 
           let (tx, rx) = channel();
           let initialization_scripts = initialization_scripts_.clone();
@@ -539,12 +568,13 @@ pub fn find_class<'a>(
 /// Dispatch a closure to run on the Android context.
 ///
 /// The closure takes the JNI env, the Android activity instance and the possibly null webview.
+/// The activity is null too when there is none, for example after the last one was destroyed.
 pub fn dispatch<F>(func: F)
 where
   F: FnOnce(&mut JNIEnv, &JObject, &JObject) + Send + 'static,
 {
   MainPipe::send(
-    first_activity_id().expect("no available activity"),
+    first_activity_id().unwrap_or_default(),
     WebViewMessage::Jni(Box::new(func)),
   );
 }

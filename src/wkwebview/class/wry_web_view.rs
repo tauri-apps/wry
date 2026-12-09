@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Mutex};
 
 #[cfg(target_os = "macos")]
 use objc2::runtime::ProtocolObject;
-use objc2::{define_class, rc::Retained, runtime::Bool, DeclaredClass};
+use objc2::{DeclaredClass, define_class, rc::Retained, runtime::Bool};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSDraggingDestination, NSEvent};
 use objc2_foundation::{NSObjectProtocol, NSUUID};
@@ -15,8 +15,8 @@ use objc2_foundation::{NSObjectProtocol, NSUUID};
 use crate::wkwebview::ios::WKWebView::WKWebView;
 #[cfg(target_os = "macos")]
 use crate::{
-  wkwebview::{drag_drop, synthetic_mouse_events},
   DragDropEvent,
+  wkwebview::{drag_drop, synthetic_mouse_events},
 };
 #[cfg(target_os = "ios")]
 use objc2_ui_kit::UIEvent as NSEvent;
@@ -140,6 +140,16 @@ impl WryWebView {
       .lock()
       .unwrap()
       .remove(&task_id);
+  }
+  /// Removes the task key only if it still maps to `task_uuid`.
+  pub(crate) fn remove_custom_task_key_if_current(&self, task_id: usize, task_uuid: &NSUUID) {
+    let mut task_ids = self.ivars().custom_protocol_task_ids.lock().unwrap();
+    if task_ids
+      .get(&task_id)
+      .is_some_and(|uuid| **uuid == *task_uuid)
+    {
+      task_ids.remove(&task_id);
+    }
   }
   pub(crate) fn get_custom_task_uuid(&self, task_id: usize) -> Option<Retained<NSUUID>> {
     self
