@@ -1,10 +1,14 @@
+// Copyright 2020-2024 Tauri Programme within The Commons Conservancy
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
+
 use std::borrow::Cow;
 
 use super::WebViewAttributes;
-use crate::{Error, Rect, RequestAsyncResponder, Result, RGBA};
+use crate::{Error, RGBA, Rect, RequestAsyncResponder, Result};
 use cookie::Cookie;
 use http::{Request, Response, Uri};
-use openharmony_ability::{native_web::WebProxyBuilder, WebViewBuilder, WebViewStyle, Webview};
+use openharmony_ability::{WebViewBuilder, WebViewStyle, Webview, native_web::WebProxyBuilder};
 use raw_window_handle::HasWindowHandle;
 
 use crate::util::Counter;
@@ -68,11 +72,13 @@ impl InnerWebView {
       })
       .javascript_enabled(!javascript_disabled)
       .autoplay(autoplay)
-      .initialization_scripts(vec![initialization_scripts
-        .iter()
-        .map(|s| s.script.clone())
-        .collect::<Vec<_>>()
-        .join("\n")])
+      .initialization_scripts(vec![
+        initialization_scripts
+          .iter()
+          .map(|s| s.script.clone())
+          .collect::<Vec<_>>()
+          .join("\n"),
+      ])
       .transparent(transparent);
 
     #[cfg(any(debug_assertions, feature = "devtools"))]
