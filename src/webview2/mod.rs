@@ -1379,7 +1379,14 @@ impl InnerWebView {
   ) -> LRESULT {
     unsafe {
       match msg {
-        WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
+        // A child window isn't told when its top-level window is minimized,
+        // so the page would keep rendering. Hide it as WebView2 recommends.
+        WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
+          let controller = dwrefdata as *mut ICoreWebView2Controller;
+          let _ = (*controller).SetIsVisible(false);
+        }
+
+        WM_SIZE => {
           let controller = dwrefdata as *mut ICoreWebView2Controller;
 
           let Ok(PhysicalSize { width, height }) = Self::parent_bounds(hwnd) else {
@@ -1404,6 +1411,9 @@ impl InnerWebView {
               height,
               SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER,
             );
+            // Restore after a minimize, keeping a webview hidden by `set_visible`.
+            let shown = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+            let _ = (*controller).SetIsVisible(shown);
           }
         }
 
