@@ -74,8 +74,9 @@ pub enum PermissionKind {
   ///
   /// ## Platform-specific
   ///
+  /// - **macOS**: Supported via `_webViewDidRequestPointerLock:completionHandler:`.
   /// - **Linux**: Supported via `PointerLockPermissionRequest`.
-  /// - **Windows / macOS / Android / iOS**: Not yet supported by platform backends.
+  /// - **Windows / Android / iOS**: Not yet supported by platform backends.
   PointerLock,
   /// Automatic downloads permission (multiple downloads without user interaction).
   ///
