@@ -159,9 +159,11 @@ extern "C" fn start_task(
         let task = StartedTask::start(webview.mtm(), task);
         let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>) + Send> =
           Box::new(move |sent_response| {
+            #[cfg(feature = "tracing")]
+            let span = tracing::info_span!("wry::custom_protocol::call_handler"); // create before moving threads
             on_main(move |mtm| {
               #[cfg(feature = "tracing")]
-              let _span = tracing::info_span!("wry::custom_protocol::call_handler").entered();
+              let _span = span.entered();
 
               if let Err(_e) = task.respond(mtm, &url, sent_response) {
                 #[cfg(feature = "tracing")]
