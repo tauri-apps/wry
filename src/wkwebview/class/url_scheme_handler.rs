@@ -17,7 +17,10 @@ use objc2::{
   rc::Retained,
   runtime::{AnyClass, AnyObject, ClassBuilder, ProtocolObject},
 };
-use objc2_foundation::{NSData, NSHTTPURLResponse, NSMutableDictionary, NSObject, NSString, NSURL};
+use objc2_foundation::{
+  NSData, NSError, NSHTTPURLResponse, NSMutableDictionary, NSObject, NSString, NSURL,
+  NSURLErrorBadServerResponse, NSURLErrorDomain,
+};
 use objc2_web_kit::{WKURLSchemeHandler, WKURLSchemeTask};
 
 use crate::{RequestAsyncResponder, WryWebView, wkwebview::WEBVIEW_STATE};
@@ -276,8 +279,16 @@ impl StartedTask {
       wanted_status_code.try_into().unwrap(),
       Some(&NSString::from_str(&wanted_version)),
       Some(&headers),
-    )
-    .unwrap();
+    );
+
+    let Some(response) = response else {
+      // SAFETY: Foundation exports it as a constant `NSString`.
+      let error = NSError::new(NSURLErrorBadServerResponse, unsafe { NSURLErrorDomain });
+      // SAFETY: `task` ensures WebKit hasn't stopped the task. This is the first call on it.
+      unsafe { self.task(mtm)?.didFailWithError(&error) };
+
+      return Ok(());
+    };
 
     let data = match sent_response.into_body() {
       Cow::Owned(content) => NSData::from_vec(content),
