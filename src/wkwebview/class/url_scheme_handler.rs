@@ -7,7 +7,6 @@ use std::{
   cell::RefCell,
   collections::BTreeMap,
   ffi::{CStr, CString, c_char},
-  panic::AssertUnwindSafe,
   ptr::{self, NonNull},
 };
 
@@ -158,14 +157,13 @@ extern "C" fn start_task(
     match http_request.body(sent_form_body) {
       Ok(final_request) => {
         let task = StartedTask::start(webview.mtm(), task);
-        let responder_webview_id = webview_id.clone();
         let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>) + Send> =
           Box::new(move |sent_response| {
             on_main(move |mtm| {
               #[cfg(feature = "tracing")]
               let _span = tracing::info_span!("wry::custom_protocol::call_handler").entered();
 
-              if let Err(_e) = task.respond(mtm, &responder_webview_id, &url, sent_response) {
+              if let Err(_e) = task.respond(mtm, &url, sent_response) {
                 #[cfg(feature = "tracing")]
                 tracing::error!("Error responding to task: {:?}", _e);
               }
@@ -189,13 +187,6 @@ extern "C" fn start_task(
       "Either WebView or WebContext instance is dropped! This handler shouldn't be called."
     );
   };
-}
-
-fn check_webview_id_valid(webview_id: &str) -> crate::Result<()> {
-  if !WEBVIEW_STATE.read().unwrap().contains_key(webview_id) {
-    return Err(crate::Error::CustomProtocolTaskInvalid);
-  }
-  Ok(())
 }
 
 type Task = ProtocolObject<dyn WKURLSchemeTask>;
@@ -256,14 +247,9 @@ impl StartedTask {
   fn respond(
     &self,
     mtm: MainThreadMarker,
-    webview_id: &str,
     url: &NSURL,
     sent_response: HttpResponse<Cow<'_, [u8]>>,
   ) -> crate::Result<()> {
-    // Validate
-    check_webview_id_valid(webview_id)?;
-    self.task(mtm)?;
-
     let content_len = sent_response.body().len();
     // default: application/octet-stream, but should be provided by the client
     let wanted_mime = sent_response.headers().get(CONTENT_TYPE);
@@ -304,39 +290,19 @@ impl StartedTask {
     )
     .unwrap();
 
-    // Re-validate before calling didReceiveResponse
-    check_webview_id_valid(webview_id)?;
-    let task = self.task(mtm)?;
-
-    // Use map_err to convert Option<Retained<Exception>> to crate::Error
-    objc2::exception::catch(AssertUnwindSafe(|| unsafe {
-      task.didReceiveResponse(&response);
-    }))
-    .map_err(|_e| crate::Error::CustomProtocolTaskInvalid)?;
-
     let data = match sent_response.into_body() {
       Cow::Owned(content) => NSData::from_vec(content),
       Cow::Borrowed(content) => NSData::with_bytes(content),
     };
 
-    // Check validity again
-    check_webview_id_valid(webview_id)?;
-    let task = self.task(mtm)?;
+    // SAFETY: `task` ensures WebKit hasn't stopped the task. Called in WebKit's documented order.
+    unsafe {
+      self.task(mtm)?.didReceiveResponse(&response);
+      self.task(mtm)?.didReceiveData(&data);
+      self.task(mtm)?.didFinish();
+    }
 
-    objc2::exception::catch(AssertUnwindSafe(|| unsafe {
-      task.didReceiveData(&data);
-    }))
-    .map_err(|_e| crate::Error::CustomProtocolTaskInvalid)?;
-
-    check_webview_id_valid(webview_id)?;
-    let task = self.task(mtm)?;
-
-    objc2::exception::catch(AssertUnwindSafe(|| unsafe {
-      task.didFinish();
-    }))
-    .map_err(|_e| crate::Error::CustomProtocolTaskInvalid)?;
-
-    check_webview_id_valid(webview_id)
+    Ok(())
   }
 }
 
