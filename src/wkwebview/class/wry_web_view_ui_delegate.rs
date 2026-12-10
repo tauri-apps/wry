@@ -7,7 +7,7 @@ use std::{cell::RefCell, ptr::null_mut, rc::Rc};
 
 use block2::Block;
 #[cfg(target_os = "macos")]
-use objc2::ClassType;
+use objc2::{ClassType, runtime::ProtocolObject};
 use objc2::{
   DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject,
 };
@@ -268,6 +268,7 @@ define_class!(
                 configuration,
               )
             };
+            unsafe { webview.setUIDelegate(Some(ProtocolObject::from_ref(self))) };
 
             let new_windows = self.ivars().new_windows.clone();
             let window_id = Retained::as_ptr(&window) as usize;
@@ -297,6 +298,27 @@ define_class!(
         }
       } else {
         None
+      }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webViewDidClose:))]
+    fn web_view_did_close(&self, webview: &objc2_web_kit::WKWebView) {
+      let popup_window = self
+        .ivars()
+        .new_windows
+        .borrow()
+        .iter()
+        .find(|win| Retained::as_ptr(&win.webview) == (webview as *const objc2_web_kit::WKWebView))
+        .map(|win| win.ns_window.clone());
+      if let Some(window) = popup_window {
+        window.close();
+      } else if let Some(wry_webview) = webview.downcast_ref::<WryWebView>() {
+        if wry_webview.ivars().is_child {
+          wry_webview.removeFromSuperview();
+        } else if let Some(window) = webview.window() {
+          window.close();
+        }
       }
     }
   }
