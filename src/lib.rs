@@ -810,7 +810,8 @@ struct WebViewAttributes<'a> {
   /// ## Platform-specific:
   ///
   /// - **Windows**: Fully supported via WebView2's PermissionRequested event.
-  /// - **macOS / iOS**: Fully supported via WKUIDelegate's requestMediaCapturePermission.
+  /// - **macOS / iOS**: Supported via WKUIDelegate's `requestMediaCapturePermission`
+  ///   (and `_webViewDidRequestPointerLock:completionHandler:` on macOS).
   /// - **Linux**: Fully supported via WebKitGTK's permission-request signal.
   /// - **Android**: Supported via JNI bridge for geolocation, microphone, camera,
   ///   protected media, and MIDI requests. Android runtime permissions may still
@@ -1329,7 +1330,8 @@ impl<'a> WebViewBuilder<'a> {
   /// ## Platform-specific:
   ///
   /// - **Windows**: Fully supported via WebView2's PermissionRequested event.
-  /// - **macOS / iOS**: Fully supported via WKUIDelegate's requestMediaCapturePermission.
+  /// - **macOS / iOS**: Supported via WKUIDelegate's `requestMediaCapturePermission`
+  ///   (and `_webViewDidRequestPointerLock:completionHandler:` on macOS).
   /// - **Linux**: Fully supported via WebKitGTK's permission-request signal.
   /// - **Android**: Supported via JNI bridge for geolocation, microphone, camera,
   ///   protected media, and MIDI requests. Android runtime permissions may still

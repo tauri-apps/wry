@@ -7,7 +7,7 @@ use std::{cell::RefCell, ptr::null_mut, rc::Rc};
 
 use block2::Block;
 #[cfg(target_os = "macos")]
-use objc2::ClassType;
+use objc2::{ClassType, runtime::Bool};
 use objc2::{
   DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject,
 };
@@ -94,6 +94,27 @@ define_class!(
   pub struct WryWebViewUIDelegate;
 
   unsafe impl NSObjectProtocol for WryWebViewUIDelegate {}
+
+  #[cfg(target_os = "macos")]
+  impl WryWebViewUIDelegate {
+    // NOTE: Private API on macOS — WebKit rejects `requestPointerLock()` unless the UI delegate
+    // implements `_webViewDidRequestPointerLock:completionHandler:`.
+    #[unsafe(method(_webViewDidRequestPointerLock:completionHandler:))]
+    fn did_request_pointer_lock(
+      &self,
+      _webview: &WryWebView,
+      completion_handler: &Block<dyn Fn(Bool)>,
+    ) {
+      let allow = match &self.ivars().permission_handler {
+        Some(handler) => !matches!(
+          handler(PermissionKind::PointerLock),
+          PermissionResponse::Deny
+        ),
+        None => true,
+      };
+      (*completion_handler).call((Bool::new(allow),));
+    }
+  }
 
   unsafe impl WKUIDelegate for WryWebViewUIDelegate {
     #[cfg(target_os = "macos")]
