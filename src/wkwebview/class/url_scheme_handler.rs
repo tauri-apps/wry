@@ -11,10 +11,7 @@ use std::{
 };
 
 use dispatch2::{DispatchQueue, MainThreadBound};
-use http::{
-  Request, Response as HttpResponse, StatusCode, Version,
-  header::{CONTENT_LENGTH, CONTENT_TYPE},
-};
+use http::{Request, Response as HttpResponse, StatusCode, Version, header::CONTENT_LENGTH};
 use objc2::{
   AllocAnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message,
   rc::Retained,
@@ -251,20 +248,12 @@ impl StartedTask {
     sent_response: HttpResponse<Cow<'_, [u8]>>,
   ) -> crate::Result<()> {
     let content_len = sent_response.body().len();
-    // default: application/octet-stream, but should be provided by the client
-    let wanted_mime = sent_response.headers().get(CONTENT_TYPE);
     // default to 200
     let wanted_status_code = sent_response.status().as_u16() as i32;
     // default to HTTP/1.1
     let wanted_version = format!("{:#?}", sent_response.version());
 
     let headers = NSMutableDictionary::new();
-    if let Some(mime) = wanted_mime {
-      headers.insert(
-        &*NSString::from_str(CONTENT_TYPE.as_str()),
-        &*NSString::from_str(mime.to_str().unwrap()),
-      );
-    }
     headers.insert(
       &*NSString::from_str(CONTENT_LENGTH.as_str()),
       &*NSString::from_str(&content_len.to_string()),
