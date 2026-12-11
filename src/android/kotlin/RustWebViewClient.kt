@@ -152,6 +152,10 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
             // ensure the URL is actually loaded - for some reason there's a race condition and we need to call loadUrl() again later
             pendingUrlRedirect = request.url.toString()
         } else {
+            // custom protocol host loads are recovered by onPageStarted, they are not failures of the app's page
+            if (request.isForMainFrame && !isCustomProtocolHost(request.url)) {
+                Rust.onLoadFailed((view as RustWebView).id, request.url.toString(), error.errorCode)
+            }
             super.onReceivedError(view, request, error)
         }
     }

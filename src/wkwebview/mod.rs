@@ -672,6 +672,7 @@ impl InnerWebView {
         attributes.navigation_handler,
         download_delegate.clone(),
         attributes.on_page_load_handler,
+        attributes.load_failed_handler,
         pl_attrs.on_web_content_process_terminate_handler,
         mtm,
       );
