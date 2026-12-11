@@ -36,11 +36,11 @@ use std::{
 use webkit2gtk::WebInspectorExt;
 use webkit2gtk::{
   AutoplayPolicy, CookieManagerExt, GeolocationPermissionRequest, InputMethodContextExt, LoadEvent,
-  NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings,
-  NotificationPermissionRequest, PermissionRequestExt, PointerLockPermissionRequest,
-  PolicyDecisionType, PrintOperationExt, SettingsExt, URIRequest, URIRequestExt,
-  UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserMediaPermissionRequest,
-  UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime,
+  NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkError, NetworkProxyMode,
+  NetworkProxySettings, NotificationPermissionRequest, PermissionRequestExt,
+  PointerLockPermissionRequest, PolicyDecisionType, PolicyError, PrintOperationExt, SettingsExt,
+  URIRequest, URIRequestExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt,
+  UserMediaPermissionRequest, UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime,
   WebContextExt as Webkit2gtkWeContextExt, WebView, WebViewExt, WebsiteDataManagerExt,
   WebsiteDataManagerExtManual, WebsitePolicies,
 };
@@ -54,9 +54,9 @@ use x11_dl::xlib::*;
 pub use web_context::WebContextImpl;
 
 use crate::{
-  Error, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent, PermissionKind,
-  PermissionResponse, RGBA, Rect, Result, WebViewAttributes, proxy::ProxyConfig,
-  web_context::WebContext,
+  Error, LoadError, LoadFailure, NewWindowFeatures, NewWindowOpener, NewWindowResponse,
+  PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect, Result, WebViewAttributes,
+  proxy::ProxyConfig, web_context::WebContext,
 };
 
 use self::web_context::WebContextExt;
@@ -498,6 +498,20 @@ impl InnerWebView {
           on_page_load_handler(PageLoadEvent::Finished, webview.uri().unwrap().to_string());
         }
         _ => (),
+      });
+    }
+
+    // Load failed handler
+    if let Some(load_failed_handler) = attributes.load_failed_handler.take() {
+      webview.connect_load_failed(move |_webview, _load_event, failing_uri, error| {
+        if let Some(load_error) = load_error(error) {
+          load_failed_handler(LoadFailure {
+            url: failing_uri.to_string(),
+            error: load_error,
+          });
+        }
+        // let WebKitGTK show its error page
+        false
       });
     }
 
@@ -1403,6 +1417,37 @@ mod ffi {
       error: *mut *mut glib::ffi::GError,
     ) -> *mut glib::ffi::GList;
   }
+}
+
+/// Maps a `load-failed` error to a [`LoadError`], `None` for a cancelled load.
+fn load_error(error: &gtk::glib::Error) -> Option<LoadError> {
+  use gtk::gio::{IOErrorEnum, ResolverError, TlsError};
+
+  // FrameLoadInterruptedByPolicyChange: the navigation was turned into a download or otherwise
+  // taken over by a policy decision
+  if error.matches(NetworkError::Cancelled)
+    || error.matches(IOErrorEnum::Cancelled)
+    || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
+  {
+    return None;
+  }
+
+  Some(if error.is::<TlsError>() {
+    LoadError::Tls
+  } else if error.is::<ResolverError>() {
+    LoadError::HostNotFound
+  } else {
+    match error.kind::<IOErrorEnum>() {
+      Some(IOErrorEnum::NetworkUnreachable) => LoadError::Offline,
+      Some(IOErrorEnum::HostNotFound) => LoadError::HostNotFound,
+      // G_IO_ERROR_CONNECTION_CLOSED is G_IO_ERROR_BROKEN_PIPE
+      Some(
+        IOErrorEnum::ConnectionRefused | IOErrorEnum::HostUnreachable | IOErrorEnum::BrokenPipe,
+      ) => LoadError::ConnectionFailed,
+      Some(IOErrorEnum::TimedOut) => LoadError::Timeout,
+      _ => LoadError::Other,
+    }
+  })
 }
 
 #[cfg(test)]

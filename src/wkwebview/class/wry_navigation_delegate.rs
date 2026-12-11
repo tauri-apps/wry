@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject};
-use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
+use objc2_foundation::{MainThreadMarker, NSError, NSObjectProtocol};
 use objc2_web_kit::{
   WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
   WKNavigationResponse, WKNavigationResponsePolicy,
@@ -17,12 +17,12 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 use objc2_web_kit::WKWebView;
 
 use crate::{
-  PageLoadEvent, WryWebView, url_from_webview,
+  LoadFailure, PageLoadEvent, WryWebView, url_from_webview,
   wkwebview::{
     download::{navigation_download_action, navigation_download_response},
     navigation::{
-      did_commit_navigation, did_finish_navigation, navigation_policy, navigation_policy_response,
-      web_content_process_did_terminate,
+      did_commit_navigation, did_fail_navigation, did_finish_navigation, navigation_policy,
+      navigation_policy_response, web_content_process_did_terminate,
     },
   },
 };
@@ -35,6 +35,7 @@ pub struct WryNavigationDelegateIvars {
   pub navigation_policy_function: Box<dyn Fn(String) -> bool>,
   pub download_delegate: Option<Retained<WryDownloadDelegate>>,
   pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent)>>,
+  pub load_failed_handler: Option<Box<dyn Fn(LoadFailure)>>,
   pub on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
 }
 
@@ -77,6 +78,26 @@ define_class!(
       did_commit_navigation(self, webview, navigation);
     }
 
+    #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+    fn did_fail_provisional_navigation(
+      &self,
+      webview: &WKWebView,
+      _navigation: Option<&WKNavigation>,
+      error: &NSError,
+    ) {
+      did_fail_navigation(self, webview, error, true);
+    }
+
+    #[unsafe(method(webView:didFailNavigation:withError:))]
+    fn did_fail_navigation(
+      &self,
+      webview: &WKWebView,
+      _navigation: Option<&WKNavigation>,
+      error: &NSError,
+    ) {
+      did_fail_navigation(self, webview, error, false);
+    }
+
     #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
     fn navigation_download_action(
       &self,
@@ -113,6 +134,7 @@ impl WryNavigationDelegate {
     navigation_handler: Option<Box<dyn Fn(String) -> bool>>,
     download_delegate: Option<Retained<WryDownloadDelegate>>,
     on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent, String)>>,
+    load_failed_handler: Option<Box<dyn Fn(LoadFailure)>>,
     on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
     mtm: MainThreadMarker,
   ) -> Retained<Self> {
@@ -149,6 +171,7 @@ impl WryNavigationDelegate {
         has_download_handler,
         download_delegate,
         on_page_load_handler,
+        load_failed_handler,
         on_web_content_process_terminate_handler,
       });
 

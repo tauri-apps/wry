@@ -34,9 +34,9 @@ use windows::{
 use self::drag_drop::DragDropController;
 use super::Theme;
 use crate::{
-  Error, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent,
-  PermissionKind, PermissionResponse, RGBA, Rect, RequestAsyncResponder, Result, WebViewAttributes,
-  custom_protocol_workaround, proxy::ProxyConfig,
+  Error, LoadError, LoadFailure, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener,
+  NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect,
+  RequestAsyncResponder, Result, WebViewAttributes, custom_protocol_workaround, proxy::ProxyConfig,
 };
 
 type EventRegistrationToken = i64;
@@ -800,6 +800,89 @@ impl InnerWebView {
 
             let allow = nav_callback(uri);
             args.SetCancel(!allow)?;
+
+            Ok(())
+          })),
+          token,
+        )?;
+      }
+
+      // Load failed handler
+      if let Some(load_failed_handler) = attributes.load_failed_handler.take() {
+        // NavigationCompleted has no URL, and the source is still the previous page when no error
+        // page commits, so keep the URL of the latest navigation from its NavigationStarting. A new
+        // navigation supersedes the previous one, whose completion is aborted or cancelled and not
+        // reported, so one slot is enough and nothing is left behind. This is registered after the
+        // navigation handler so that a navigation it cancels, which supersedes nothing, is skipped.
+        let navigation: Rc<RefCell<Option<(u64, String)>>> = Rc::new(RefCell::new(None));
+        let navigation_ = navigation.clone();
+
+        webview.add_NavigationStarting(
+          &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+              return Ok(());
+            };
+
+            let mut cancel = BOOL::default();
+            args.Cancel(&mut cancel)?;
+            if cancel.as_bool() {
+              return Ok(());
+            }
+
+            let mut navigation_id = 0u64;
+            args.NavigationId(&mut navigation_id)?;
+            let uri = {
+              let mut uri = PWSTR::null();
+              args.Uri(&mut uri)?;
+              take_pwstr(uri)
+            };
+            // a redirect starts again with the same id and the new URL
+            navigation_.replace(Some((navigation_id, uri)));
+
+            Ok(())
+          })),
+          token,
+        )?;
+        webview.add_NavigationCompleted(
+          &NavigationCompletedEventHandler::create(Box::new(move |webview, args| {
+            let (Some(webview), Some(args)) = (webview, args) else {
+              return Ok(());
+            };
+
+            let mut navigation_id = 0u64;
+            args.NavigationId(&mut navigation_id)?;
+            // the completion of a superseded navigation leaves the latest one in place
+            let uri = navigation
+              .borrow_mut()
+              .take_if(|(id, _)| *id == navigation_id)
+              .map(|(_, uri)| uri);
+
+            let mut is_success = BOOL::default();
+            args.IsSuccess(&mut is_success)?;
+            if is_success.as_bool() {
+              return Ok(());
+            }
+
+            // a response with an HTTP error status is not a load failure
+            if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+              let mut status_code = 0i32;
+              args.HttpStatusCode(&mut status_code)?;
+              if status_code != 0 {
+                return Ok(());
+              }
+            }
+
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            args.WebErrorStatus(&mut status)?;
+            let Some(error) = load_error_from_web_error_status(status) else {
+              return Ok(());
+            };
+
+            let url = match uri {
+              Some(uri) => uri,
+              None => Self::url_from_webview(&webview)?,
+            };
+            load_failed_handler(LoadFailure { url, error });
 
             Ok(())
           })),
@@ -2074,4 +2157,26 @@ fn is_windows_7() -> bool {
   let v = windows_version::OsVersion::current();
   // windows 7 is 6.1
   v.major == 6 && v.minor == 1
+}
+
+/// Maps a WebView2 web error status to a [`LoadError`], `None` for a cancelled navigation.
+fn load_error_from_web_error_status(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<LoadError> {
+  Some(match status {
+    // WebView2 also ends a navigation that became a download, and the navigation it starts again
+    // after a network error, with CONNECTION_ABORTED: neither is a failure of the page
+    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+    | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => return None,
+    COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => LoadError::Offline,
+    COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => LoadError::HostNotFound,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+    | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
+    | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => LoadError::ConnectionFailed,
+    COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => LoadError::Timeout,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+    | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+    | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
+    | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+    | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => LoadError::Tls,
+    _ => LoadError::Other,
+  })
 }
