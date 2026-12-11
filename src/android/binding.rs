@@ -17,12 +17,12 @@ use ndk::looper::{FdEvent, ThreadLooper};
 use std::os::fd::{AsFd, AsRawFd};
 
 use super::{
-  ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, IPC, ON_LOAD_HANDLER,
-  PERMISSION_HANDLER, REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE,
+  ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, HISTORY_CHANGED_HANDLER, IPC,
+  ON_LOAD_HANDLER, PERMISSION_HANDLER, REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE,
   main_pipe::{MAIN_PIPE, MainPipe},
 };
 
-use crate::{PageLoadEvent, PermissionKind, PermissionResponse};
+use crate::{HistoryState, PageLoadEvent, PermissionKind, PermissionResponse};
 
 #[macro_export]
 macro_rules! android_binding {
@@ -78,6 +78,13 @@ macro_rules! android_binding {
     android_fn!($domain, $package, Rust, onEval, [JString, jint, JString]);
     android_fn!($domain, $package, Rust, onPageLoading, [JString, JString]);
     android_fn!($domain, $package, Rust, onPageLoaded, [JString, JString]);
+    android_fn!(
+      $domain,
+      $package,
+      Rust,
+      onHistoryChanged,
+      [JString, jboolean, jboolean]
+    );
     android_fn!($domain, $package, Rust, ipc, [JString, JString, JString]);
     android_fn!(
       $domain,
@@ -510,6 +517,31 @@ pub unsafe fn onPageLoaded(mut env: JNIEnv, _: JClass, webview_id: JString, url:
       }
     }
     (Err(_e), _) | (_, Err(_e)) => {
+      #[cfg(feature = "tracing")]
+      tracing::warn!("Failed to parse JString: {_e}")
+    }
+  }
+}
+
+#[allow(non_snake_case)]
+pub unsafe fn onHistoryChanged(
+  mut env: JNIEnv,
+  _: JClass,
+  webview_id: JString,
+  can_go_back: jboolean,
+  can_go_forward: jboolean,
+) {
+  match env.get_string(&webview_id) {
+    Ok(webview_id) => {
+      let webview_id = webview_id.to_string_lossy().to_string();
+      if let Some(history_changed) = HISTORY_CHANGED_HANDLER.lock().unwrap().get(&webview_id) {
+        (history_changed.handler)(HistoryState {
+          can_go_back: can_go_back != 0,
+          can_go_forward: can_go_forward != 0,
+        })
+      }
+    }
+    Err(_e) => {
       #[cfg(feature = "tracing")]
       tracing::warn!("Failed to parse JString: {_e}")
     }

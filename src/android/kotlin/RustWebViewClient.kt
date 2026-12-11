@@ -126,7 +126,10 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
             reloadOnCommitUrl = null
             view.stopLoading()
             view.loadUrl(url)
+            // the reload replaces this entry and reports the history once it commits
+            return
         }
+        Rust.onHistoryChanged((view as RustWebView).id, view.canGoBack(), view.canGoForward())
     }
 
     override fun onPageFinished(view: WebView, url: String) {

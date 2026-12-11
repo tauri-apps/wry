@@ -35,8 +35,9 @@ use std::{
 #[cfg(any(debug_assertions, feature = "devtools"))]
 use webkit2gtk::WebInspectorExt;
 use webkit2gtk::{
-  AutoplayPolicy, CookieManagerExt, GeolocationPermissionRequest, InputMethodContextExt, LoadEvent,
-  NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings,
+  AutoplayPolicy, BackForwardList, BackForwardListExt, CookieManagerExt,
+  GeolocationPermissionRequest, InputMethodContextExt, LoadEvent, NavigationPolicyDecision,
+  NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings,
   NotificationPermissionRequest, PermissionRequestExt, PointerLockPermissionRequest,
   PolicyDecisionType, PrintOperationExt, SettingsExt, URIRequest, URIRequestExt,
   UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserMediaPermissionRequest,
@@ -54,8 +55,8 @@ use x11_dl::xlib::*;
 pub use web_context::WebContextImpl;
 
 use crate::{
-  Error, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent, PermissionKind,
-  PermissionResponse, RGBA, Rect, Result, WebViewAttributes, proxy::ProxyConfig,
+  Error, HistoryState, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent,
+  PermissionKind, PermissionResponse, RGBA, Rect, Result, WebViewAttributes, proxy::ProxyConfig,
   web_context::WebContext,
 };
 
@@ -498,6 +499,22 @@ impl InnerWebView {
           on_page_load_handler(PageLoadEvent::Finished, webview.uri().unwrap().to_string());
         }
         _ => (),
+      });
+    }
+
+    // History changed handler
+    if let Some(history_changed_handler) = attributes.history_changed_handler.take()
+      && let Some(back_forward_list) = webview.back_forward_list()
+    {
+      // the webview owns the list, so read the state from the list passed to the signal: a
+      // webview held by this closure would never be freed
+      back_forward_list.connect_local("changed", false, move |values| {
+        let list = values[0].get::<BackForwardList>().ok()?;
+        history_changed_handler(HistoryState {
+          can_go_back: list.back_item().is_some(),
+          can_go_forward: list.forward_item().is_some(),
+        });
+        None
       });
     }
 
