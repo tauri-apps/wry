@@ -195,7 +195,7 @@ type Task = ProtocolObject<dyn WKURLSchemeTask>;
 
 struct Started {
   next: u64,
-  tasks: BTreeMap<u64, Option<Retained<Task>>>,
+  tasks: BTreeMap<u64, Retained<Task>>,
 }
 
 static STARTED: MainThreadBound<RefCell<Started>> = MainThreadBound::new(
@@ -226,24 +226,20 @@ impl StartedTask {
     Started::with(mtm, |started| {
       let id = started.next;
       started.next += 1;
-      started.tasks.insert(id, Some(task.retain()));
+      started.tasks.insert(id, task.retain());
       Self(id)
     })
   }
 
   fn stop(mtm: MainThreadMarker, task: &Task) {
     Started::with(mtm, |started| {
-      let tasks = started.tasks.values_mut();
-      tasks
-        .filter_map(|other| other.take_if(|other| ptr::eq(&**other, task)))
-        .collect::<Vec<_>>()
+      started.tasks.extract_if(.., |_, other| ptr::eq(&**other, task)).next()
     });
   }
 
   /// The task, unless WebKit stopped it.
-  fn task(&self, mtm: MainThreadMarker) -> crate::Result<Retained<Task>> {
-    let task = Started::with(mtm, |started| started.tasks[&self.0].clone());
-    task.ok_or(crate::Error::CustomProtocolTaskInvalid)
+  fn task(&self, mtm: MainThreadMarker) -> Retained<Task> {
+    Started::with(mtm, |started| started.tasks[&self.0].clone())
   }
 
   fn respond(
@@ -287,7 +283,7 @@ impl StartedTask {
       // SAFETY: Foundation exports it as a constant `NSString`.
       let error = NSError::new(NSURLErrorBadServerResponse, unsafe { NSURLErrorDomain });
       // SAFETY: `task` ensures WebKit hasn't stopped the task. This is the first call on it.
-      unsafe { self.task(mtm)?.didFailWithError(&error) };
+      unsafe { self.task(mtm).didFailWithError(&error) };
 
       return Ok(());
     };
@@ -299,9 +295,9 @@ impl StartedTask {
 
     // SAFETY: `task` ensures WebKit hasn't stopped the task. Called in WebKit's documented order.
     unsafe {
-      self.task(mtm)?.didReceiveResponse(&response);
-      self.task(mtm)?.didReceiveData(&data);
-      self.task(mtm)?.didFinish();
+      self.task(mtm).didReceiveResponse(&response);
+      self.task(mtm).didReceiveData(&data);
+      self.task(mtm).didFinish();
     }
 
     Ok(())
