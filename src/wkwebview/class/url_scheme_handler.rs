@@ -297,7 +297,6 @@ fn webkit_response(
   sent_response: HttpResponse<Cow<'_, [u8]>>,
 ) -> Option<(Retained<NSHTTPURLResponse>, Retained<NSData>)> {
   let content_len = sent_response.body().len();
-  // default to HTTP/1.1
   let wanted_version = format!("{:#?}", sent_response.version());
 
   let headers = NSMutableDictionary::new();
@@ -306,7 +305,6 @@ fn webkit_response(
     &*NSString::from_str(&content_len.to_string()),
   );
 
-  // add headers
   for (name, value) in sent_response.headers().iter() {
     if let Ok(value) = value.to_str() {
       headers.insert(
