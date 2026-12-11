@@ -146,7 +146,14 @@ extern "C" fn start_task(
 
           match webkit_response(&url, sent_response) {
             Some((response, body)) => task.respond(mtm, &response, &body),
-            None => task.error(mtm),
+            None => {
+              #[cfg(feature = "tracing")]
+              tracing::error!(
+                ?url,
+                "Couldn't convert the custom protocol response for WebKit, failing the request"
+              );
+              task.error(mtm)
+            }
           }
         })
       });
