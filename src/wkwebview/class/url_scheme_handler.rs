@@ -11,7 +11,7 @@ use std::{
 };
 
 use dispatch2::{DispatchQueue, MainThreadBound};
-use http::{Request, Response as HttpResponse, StatusCode, Version, header::CONTENT_LENGTH};
+use http::{Request, Response as HttpResponse, StatusCode, header::CONTENT_LENGTH};
 use objc2::{
   AllocAnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message,
   rc::Retained,
@@ -135,44 +135,25 @@ extern "C" fn start_task(
       }
     }
 
-    let respond_with_404 = || {
-      let urlresponse = NSHTTPURLResponse::alloc();
-      let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
-        urlresponse,
-        &url,
-        StatusCode::NOT_FOUND.as_u16().try_into().unwrap(),
-        Some(&NSString::from_str(
-          format!("{:#?}", Version::HTTP_11).as_str(),
-        )),
-        None,
-      )
-      .unwrap();
-      unsafe {
-        task.didReceiveResponse(&response);
-        // Finish
-        task.didFinish();
-      }
-    };
+    let task = Task::start(webview.mtm(), task);
+    let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>) + Send> =
+      Box::new(move |sent_response| {
+        #[cfg(feature = "tracing")]
+        let span = tracing::info_span!("wry::custom_protocol::call_handler"); // create before moving threads
+        on_main(move |mtm| {
+          #[cfg(feature = "tracing")]
+          let _span = span.entered();
+
+          match webkit_response(&url, sent_response) {
+            Some((response, body)) => task.respond(mtm, &response, &body),
+            None => task.error(mtm),
+          }
+        })
+      });
 
     // send response
     match http_request.body(sent_form_body) {
       Ok(final_request) => {
-        let task = Task::start(webview.mtm(), task);
-        let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>) + Send> =
-          Box::new(move |sent_response| {
-            #[cfg(feature = "tracing")]
-            let span = tracing::info_span!("wry::custom_protocol::call_handler"); // create before moving threads
-            on_main(move |mtm| {
-              #[cfg(feature = "tracing")]
-              let _span = span.entered();
-
-              match webkit_response(&url, sent_response) {
-                Some((response, body)) => task.respond(mtm, &response, &body),
-                None => task.error(mtm),
-              }
-            })
-          });
-
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("wry::custom_protocol::call_handler").entered();
 
@@ -182,7 +163,11 @@ extern "C" fn start_task(
           RequestAsyncResponder { responder },
         );
       }
-      Err(_) => respond_with_404(),
+      Err(_) => {
+        let mut not_found = HttpResponse::default();
+        *not_found.status_mut() = StatusCode::NOT_FOUND;
+        responder(not_found);
+      }
     };
   } else {
     #[cfg(feature = "tracing")]
