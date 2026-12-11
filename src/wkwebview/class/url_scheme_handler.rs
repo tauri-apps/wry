@@ -24,6 +24,7 @@ use objc2_foundation::{
 use objc2_web_kit::{WKURLSchemeHandler, WKURLSchemeTask};
 
 use crate::{RequestAsyncResponder, WryWebView, wkwebview::WEBVIEW_STATE};
+use task::Task;
 
 pub fn create(name: &str) -> &AnyClass {
   unsafe {
@@ -156,7 +157,7 @@ extern "C" fn start_task(
     // send response
     match http_request.body(sent_form_body) {
       Ok(final_request) => {
-        let task = StartedTask::start(webview.mtm(), task);
+        let task = Task::start(webview.mtm(), task);
         let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>) + Send> =
           Box::new(move |sent_response| {
             #[cfg(feature = "tracing")]
@@ -165,9 +166,9 @@ extern "C" fn start_task(
               #[cfg(feature = "tracing")]
               let _span = span.entered();
 
-              if let Err(_e) = task.respond(mtm, &url, sent_response) {
-                #[cfg(feature = "tracing")]
-                tracing::error!("Error responding to task: {:?}", _e);
+              match webkit_response(&url, sent_response) {
+                Some((response, body)) => task.respond(mtm, &response, &body),
+                None => task.error(mtm),
               }
             })
           });
@@ -191,126 +192,147 @@ extern "C" fn start_task(
   };
 }
 
-type Task = ProtocolObject<dyn WKURLSchemeTask>;
+/// Encapsulates safety invariants for tasks.
+mod task {
+  use super::*;
 
-struct Started {
-  next: u64,
-  tasks: BTreeMap<u64, Retained<Task>>,
-}
+  type WKTask = ProtocolObject<dyn WKURLSchemeTask>;
 
-static STARTED: MainThreadBound<RefCell<Started>> = MainThreadBound::new(
-  RefCell::new(Started {
-    tasks: BTreeMap::new(),
-    next: 0,
-  }),
-  // SAFETY: a static's initializer runs at compile time, on no thread.
-  unsafe { MainThreadMarker::new_unchecked() },
-);
+  struct Started {
+    next: u64,
+    tasks: BTreeMap<u64, Retained<WKTask>>,
+  }
 
-impl Started {
-  /// Runs `f` with [`STARTED`] borrowed.
+  static STARTED: MainThreadBound<RefCell<Started>> = MainThreadBound::new(
+    RefCell::new(Started {
+      tasks: BTreeMap::new(),
+      next: 0,
+    }),
+    // SAFETY: a static's initializer runs at compile time, on no thread.
+    unsafe { MainThreadMarker::new_unchecked() },
+  );
+
+  impl Started {
+    /// Runs `f` with [`STARTED`] borrowed.
+    ///
+    /// `f` returns the tasks it removes, as releasing one can borrow `STARTED` again.
+    fn with<T>(mtm: MainThreadMarker, f: impl FnOnce(&mut Self) -> T) -> T {
+      f(&mut STARTED.get(mtm).borrow_mut())
+    }
+  }
+
+  /// A responder's task in [`STARTED`].
   ///
-  /// `f` returns the tasks it removes, as releasing one can borrow `STARTED` again.
-  fn with<T>(mtm: MainThreadMarker, f: impl FnOnce(&mut Self) -> T) -> T {
-    f(&mut STARTED.get(mtm).borrow_mut())
-  }
-}
+  /// Dropping it forgets the task. `respond` and `error` do nothing once WebKit stops the task, and
+  /// take `self` to ensure they are the only caller of WebKit, as should any future ones.
+  pub(super) struct Task(u64);
 
-/// A responder's task in [`STARTED`].
-///
-/// Dropping it forgets the task.
-struct StartedTask(u64);
+  impl Task {
+    pub(super) fn start(mtm: MainThreadMarker, task: &WKTask) -> Self {
+      Started::with(mtm, |started| {
+        let id = started.next;
+        started.next += 1;
+        started.tasks.insert(id, task.retain());
+        Self(id)
+      })
+    }
 
-impl StartedTask {
-  fn start(mtm: MainThreadMarker, task: &Task) -> Self {
-    Started::with(mtm, |started| {
-      let id = started.next;
-      started.next += 1;
-      started.tasks.insert(id, task.retain());
-      Self(id)
-    })
-  }
+    pub(super) fn stop(mtm: MainThreadMarker, task: &WKTask) {
+      Started::with(mtm, |started| {
+        started
+          .tasks
+          .extract_if(.., |_, other| ptr::eq(&**other, task))
+          .next()
+      });
+    }
 
-  fn stop(mtm: MainThreadMarker, task: &Task) {
-    Started::with(mtm, |started| {
-      started.tasks.extract_if(.., |_, other| ptr::eq(&**other, task)).next()
-    });
-  }
+    pub(super) fn respond(
+      self,
+      mtm: MainThreadMarker,
+      response: &NSHTTPURLResponse,
+      body: &NSData,
+    ) {
+      let Some(task) = self.take(mtm) else { return };
 
-  /// The task, unless WebKit stopped it.
-  fn task(&self, mtm: MainThreadMarker) -> Retained<Task> {
-    Started::with(mtm, |started| started.tasks[&self.0].clone())
-  }
-
-  fn respond(
-    &self,
-    mtm: MainThreadMarker,
-    url: &NSURL,
-    sent_response: HttpResponse<Cow<'_, [u8]>>,
-  ) -> crate::Result<()> {
-    let content_len = sent_response.body().len();
-    // default to 200
-    let wanted_status_code = sent_response.status().as_u16() as i32;
-    // default to HTTP/1.1
-    let wanted_version = format!("{:#?}", sent_response.version());
-
-    let headers = NSMutableDictionary::new();
-    headers.insert(
-      &*NSString::from_str(CONTENT_LENGTH.as_str()),
-      &*NSString::from_str(&content_len.to_string()),
-    );
-
-    // add headers
-    for (name, value) in sent_response.headers().iter() {
-      if let Ok(value) = value.to_str() {
-        headers.insert(
-          &*NSString::from_str(name.as_str()),
-          &*NSString::from_str(value),
-        );
+      // SAFETY: Called in WebKit's documented order. See `Self::take`.
+      unsafe {
+        task.didReceiveResponse(response);
+        task.didReceiveData(body);
+        task.didFinish();
       }
     }
 
-    let urlresponse = NSHTTPURLResponse::alloc();
-    let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
-      urlresponse,
-      url,
-      wanted_status_code.try_into().unwrap(),
-      Some(&NSString::from_str(&wanted_version)),
-      Some(&headers),
-    );
+    /// Fails with a bad server response.
+    pub(super) fn error(self, mtm: MainThreadMarker) {
+      let Some(task) = self.take(mtm) else { return };
 
-    let Some(response) = response else {
-      // SAFETY: Foundation exports it as a constant `NSString`.
-      let error = NSError::new(NSURLErrorBadServerResponse, unsafe { NSURLErrorDomain });
-      // SAFETY: `task` ensures WebKit hasn't stopped the task. This is the first call on it.
-      unsafe { self.task(mtm).didFailWithError(&error) };
-
-      return Ok(());
-    };
-
-    let data = match sent_response.into_body() {
-      Cow::Owned(content) => NSData::from_vec(content),
-      Cow::Borrowed(content) => NSData::with_bytes(content),
-    };
-
-    // SAFETY: `task` ensures WebKit hasn't stopped the task. Called in WebKit's documented order.
-    unsafe {
-      self.task(mtm).didReceiveResponse(&response);
-      self.task(mtm).didReceiveData(&data);
-      self.task(mtm).didFinish();
+      // SAFETY: No other webkit calls have been called for the task yet. See `Self::take`.
+      unsafe {
+        task.didFailWithError(&NSError::new(NSURLErrorBadServerResponse, NSURLErrorDomain))
+      };
     }
 
-    Ok(())
+    /// Forgets the task, returning it unless WebKit stopped it.
+    ///
+    /// Don't hold onto the returned task. WebKit stops tasks on the main thread, which the
+    /// caller is running on, so the task is only safe to call until the caller returns.
+    fn take(self, mtm: MainThreadMarker) -> Option<Retained<WKTask>> {
+      Started::with(mtm, |started| started.tasks.remove(&self.0))
+    }
+  }
+
+  impl Drop for Task {
+    fn drop(&mut self) {
+      let id = self.0;
+      on_main(move |mtm| {
+        Started::with(mtm, |started| started.tasks.remove(&id));
+      });
+    }
   }
 }
 
-impl Drop for StartedTask {
-  fn drop(&mut self) {
-    let id = self.0;
-    on_main(move |mtm| {
-      Started::with(mtm, |started| started.tasks.remove(&id));
-    });
+/// Converts `sent_response` for WebKit, or `None` if Foundation rejects it.
+fn webkit_response(
+  url: &NSURL,
+  sent_response: HttpResponse<Cow<'_, [u8]>>,
+) -> Option<(Retained<NSHTTPURLResponse>, Retained<NSData>)> {
+  let content_len = sent_response.body().len();
+  // default to 200
+  let wanted_status_code = sent_response.status().as_u16() as i32;
+  // default to HTTP/1.1
+  let wanted_version = format!("{:#?}", sent_response.version());
+
+  let headers = NSMutableDictionary::new();
+  headers.insert(
+    &*NSString::from_str(CONTENT_LENGTH.as_str()),
+    &*NSString::from_str(&content_len.to_string()),
+  );
+
+  // add headers
+  for (name, value) in sent_response.headers().iter() {
+    if let Ok(value) = value.to_str() {
+      headers.insert(
+        &*NSString::from_str(name.as_str()),
+        &*NSString::from_str(value),
+      );
+    }
   }
+
+  let urlresponse = NSHTTPURLResponse::alloc();
+  let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
+    urlresponse,
+    url,
+    wanted_status_code.try_into().unwrap(),
+    Some(&NSString::from_str(&wanted_version)),
+    Some(&headers),
+  )?;
+
+  let data = match sent_response.into_body() {
+    Cow::Owned(content) => NSData::from_vec(content),
+    Cow::Borrowed(content) => NSData::with_bytes(content),
+  };
+
+  Some((response, data))
 }
 
 /// Runs `f` on the main thread, queuing it when called from another thread.
@@ -330,7 +352,7 @@ extern "C" fn stop_task(
   webview: &WryWebView,
   task: &ProtocolObject<dyn WKURLSchemeTask>,
 ) {
-  StartedTask::stop(webview.mtm(), task);
+  Task::stop(webview.mtm(), task);
 }
 
 extern "C" fn dealloc(this: &AnyObject, _sel: objc2::runtime::Sel) {
