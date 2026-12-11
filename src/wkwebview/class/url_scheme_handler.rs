@@ -5,7 +5,7 @@
 use std::{
   borrow::Cow,
   cell::RefCell,
-  collections::BTreeMap,
+  collections::BTreeSet,
   ffi::{CStr, CString, c_char},
   ptr::{self, NonNull},
 };
@@ -186,56 +186,47 @@ extern "C" fn start_task(
 
 /// Encapsulates safety invariants for tasks.
 mod task {
+  use std::mem::ManuallyDrop;
+
   use super::*;
 
   type WKTask = ProtocolObject<dyn WKURLSchemeTask>;
 
-  struct Started {
-    next: u64,
-    tasks: BTreeMap<u64, Retained<WKTask>>,
-  }
+  /// The started tasks that haven't been stopped or answered, by address.
+  struct Live(RefCell<BTreeSet<usize>>);
 
-  static STARTED: MainThreadBound<RefCell<Started>> = MainThreadBound::new(
-    RefCell::new(Started {
-      tasks: BTreeMap::new(),
-      next: 0,
-    }),
+  static LIVE: MainThreadBound<Live> = MainThreadBound::new(
+    Live(RefCell::new(BTreeSet::new())),
     // SAFETY: a static's initializer runs at compile time, on no thread.
     unsafe { MainThreadMarker::new_unchecked() },
   );
 
-  impl Started {
-    /// Runs `f` with [`STARTED`] borrowed.
-    ///
-    /// `f` returns the tasks it removes, as releasing one can borrow `STARTED` again.
-    fn with<T>(mtm: MainThreadMarker, f: impl FnOnce(&mut Self) -> T) -> T {
-      f(&mut STARTED.get(mtm).borrow_mut())
+  impl Live {
+    fn insert(&self, task: &WKTask) {
+      self.0.borrow_mut().insert(ptr::from_ref(task).addr());
+    }
+
+    /// Removes `task`, returning whether it was there.
+    fn remove(&self, task: &WKTask) -> bool {
+      self.0.borrow_mut().remove(&ptr::from_ref(task).addr())
     }
   }
 
-  /// A responder's task in [`STARTED`].
+  /// A responder's task.
   ///
-  /// Dropping it forgets the task. `respond` and `error` do nothing once WebKit stops the task, and
-  /// take `self` to ensure they are the only caller of WebKit, as should any future ones.
-  pub(super) struct Task(u64);
+  /// It keeps the task retained, so no other task can take its address in [`LIVE`]. Dropping it
+  /// forgets the task. `respond` and `error` do nothing once WebKit stops the task, and take `self`
+  /// to ensure they are the only caller of WebKit, as should any future ones.
+  pub(super) struct Task(ManuallyDrop<MainThreadBound<Retained<WKTask>>>);
 
   impl Task {
     pub(super) fn start(mtm: MainThreadMarker, task: &WKTask) -> Self {
-      Started::with(mtm, |started| {
-        let id = started.next;
-        started.next += 1;
-        started.tasks.insert(id, task.retain());
-        Self(id)
-      })
+      LIVE.get(mtm).insert(task);
+      Self(ManuallyDrop::new(MainThreadBound::new(task.retain(), mtm)))
     }
 
     pub(super) fn stop(mtm: MainThreadMarker, task: &WKTask) {
-      Started::with(mtm, |started| {
-        started
-          .tasks
-          .extract_if(.., |_, other| ptr::eq(&**other, task))
-          .next()
-      });
+      LIVE.get(mtm).remove(task);
     }
 
     pub(super) fn respond(
@@ -269,15 +260,20 @@ mod task {
     /// Don't hold onto the returned task. WebKit stops tasks on the main thread, which the
     /// caller is running on, so the task is only safe to call until the caller returns.
     fn take(self, mtm: MainThreadMarker) -> Option<Retained<WKTask>> {
-      Started::with(mtm, |started| started.tasks.remove(&self.0))
+      let task = self.0.get(mtm);
+      LIVE.get(mtm).remove(task).then(|| task.retain())
     }
   }
 
   impl Drop for Task {
     fn drop(&mut self) {
-      let id = self.0;
+      // SAFETY: The `ManuallyDrop` is never used again.
+      let task = unsafe { ManuallyDrop::take(&mut self.0) };
+
+      // `drop` can be called from any thread, but the task must eventually be released on main.
       on_main(move |mtm| {
-        Started::with(mtm, |started| started.tasks.remove(&id));
+        let task = task.into_inner(mtm);
+        LIVE.get(mtm).remove(&task);
       });
     }
   }
