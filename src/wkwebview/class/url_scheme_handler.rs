@@ -297,8 +297,6 @@ fn webkit_response(
   sent_response: HttpResponse<Cow<'_, [u8]>>,
 ) -> Option<(Retained<NSHTTPURLResponse>, Retained<NSData>)> {
   let content_len = sent_response.body().len();
-  // default to 200
-  let wanted_status_code = sent_response.status().as_u16() as i32;
   // default to HTTP/1.1
   let wanted_version = format!("{:#?}", sent_response.version());
 
@@ -322,7 +320,7 @@ fn webkit_response(
   let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
     urlresponse,
     url,
-    wanted_status_code.try_into().unwrap(),
+    sent_response.status().as_u16() as isize,
     Some(&NSString::from_str(&wanted_version)),
     Some(&headers),
   )?;
