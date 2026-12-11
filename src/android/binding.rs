@@ -22,7 +22,7 @@ use super::{
   main_pipe::{MAIN_PIPE, MainPipe},
 };
 
-use crate::{PageLoadEvent, PermissionKind, PermissionResponse};
+use crate::{NavigationKind, NavigationRequest, PageLoadEvent, PermissionKind, PermissionResponse};
 
 #[macro_export]
 macro_rules! android_binding {
@@ -73,6 +73,14 @@ macro_rules! android_binding {
       Rust,
       shouldOverride,
       [JString, JString],
+      jboolean
+    );
+    android_fn!(
+      $domain,
+      $package,
+      Rust,
+      shouldOverrideRequest,
+      [JString, JString, jboolean, jboolean, jboolean],
       jboolean
     );
     android_fn!($domain, $package, Rust, onEval, [JString, jint, JString]);
@@ -349,22 +357,20 @@ pub unsafe fn handleRequest(
   }
 }
 
-#[allow(non_snake_case)]
-pub unsafe fn shouldOverride(
-  mut env: JNIEnv,
-  _: JClass,
-  webview_id: JString,
-  url: JString,
+/// Runs the navigation handler of `webview_id` and returns whether the Android client
+/// should cancel the navigation.
+fn should_override(
+  env: &mut JNIEnv,
+  webview_id: &JString,
+  url: &JString,
+  request: impl FnOnce(String) -> NavigationRequest,
 ) -> jboolean {
-  match env.get_string(&url) {
-    Ok(url) => {
-      let url = url.to_string_lossy().to_string();
+  let cancel = || -> JniResult<bool> {
+    let url = env.get_string(url)?.to_string_lossy().to_string();
+    let webview_id = env.get_string(webview_id)?;
+    let webview_id = webview_id.to_str().unwrap_or_default();
 
-      let Ok(webview_id) = env.get_string(&webview_id) else {
-        return false.into();
-      };
-      let webview_id = webview_id.to_str().unwrap_or_default();
-
+    Ok(
       URL_LOADING_OVERRIDE
         .lock()
         .unwrap()
@@ -373,16 +379,55 @@ pub unsafe fn shouldOverride(
         // client is different from how the navigation_handler is defined.
         //
         // https://developer.android.com/reference/android/webkit/WebViewClient#shouldOverrideUrlLoading(android.webkit.WebView,%20android.webkit.WebResourceRequest)
-        .map(|f| !(f.handler)(url))
-        .unwrap_or_default()
-    }
-    Err(_e) => {
+        .map(|f| !(f.handler)(request(url)))
+        .unwrap_or_default(),
+    )
+  };
+
+  cancel()
+    .unwrap_or_else(|_e| {
       #[cfg(feature = "tracing")]
       tracing::warn!("Failed to parse JString: {_e}");
       false
-    }
-  }
-  .into()
+    })
+    .into()
+}
+
+/// Called for navigations the app starts and for the client's own reload of a redirected
+/// custom protocol URL, which carry no details beyond the URL.
+#[allow(non_snake_case)]
+pub unsafe fn shouldOverride(
+  mut env: JNIEnv,
+  _: JClass,
+  webview_id: JString,
+  url: JString,
+) -> jboolean {
+  should_override(&mut env, &webview_id, &url, |url| NavigationRequest {
+    url,
+    kind: NavigationKind::Other,
+    user_initiated: None,
+    redirect: None,
+    main_frame: None,
+  })
+}
+
+#[allow(non_snake_case)]
+pub unsafe fn shouldOverrideRequest(
+  mut env: JNIEnv,
+  _: JClass,
+  webview_id: JString,
+  url: JString,
+  is_main_frame: jboolean,
+  has_gesture: jboolean,
+  redirect: jboolean,
+) -> jboolean {
+  should_override(&mut env, &webview_id, &url, |url| NavigationRequest {
+    url,
+    kind: NavigationKind::Other,
+    user_initiated: Some(has_gesture != 0),
+    redirect: Some(redirect != 0),
+    main_frame: Some(is_main_frame != 0),
+  })
 }
 
 #[allow(non_snake_case)]

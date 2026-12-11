@@ -36,11 +36,11 @@ use std::{
 use webkit2gtk::WebInspectorExt;
 use webkit2gtk::{
   AutoplayPolicy, CookieManagerExt, GeolocationPermissionRequest, InputMethodContextExt, LoadEvent,
-  NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings,
-  NotificationPermissionRequest, PermissionRequestExt, PointerLockPermissionRequest,
-  PolicyDecisionType, PrintOperationExt, SettingsExt, URIRequest, URIRequestExt,
-  UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserMediaPermissionRequest,
-  UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime,
+  NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkProxyMode,
+  NetworkProxySettings, NotificationPermissionRequest, PermissionRequestExt,
+  PointerLockPermissionRequest, PolicyDecisionType, PrintOperationExt, SettingsExt, URIRequest,
+  URIRequestExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt,
+  UserMediaPermissionRequest, UserMediaPermissionRequestExt, UserScript, UserScriptInjectionTime,
   WebContextExt as Webkit2gtkWeContextExt, WebView, WebViewExt, WebsiteDataManagerExt,
   WebsiteDataManagerExtManual, WebsitePolicies,
 };
@@ -54,9 +54,9 @@ use x11_dl::xlib::*;
 pub use web_context::WebContextImpl;
 
 use crate::{
-  Error, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent, PermissionKind,
-  PermissionResponse, RGBA, Rect, Result, WebViewAttributes, proxy::ProxyConfig,
-  web_context::WebContext,
+  Error, NavigationKind, NavigationRequest, NewWindowFeatures, NewWindowOpener, NewWindowResponse,
+  PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect, Result, WebViewAttributes,
+  proxy::ProxyConfig, web_context::WebContext,
 };
 
 use self::web_context::WebContextExt;
@@ -572,10 +572,24 @@ impl InnerWebView {
         };
 
         if let Some(policy) = policy_decision.dynamic_cast_ref::<NavigationPolicyDecision>() {
-          if let Some(nav_action) = policy.navigation_action() {
+          if let Some(mut nav_action) = policy.navigation_action() {
             if let Some(uri_req) = nav_action.request() {
               if let Some(uri) = uri_req.uri() {
-                let allow = handler(uri.to_string());
+                let kind = match nav_action.navigation_type() {
+                  NavigationType::LinkClicked => NavigationKind::Link,
+                  NavigationType::FormSubmitted => NavigationKind::FormSubmit,
+                  NavigationType::FormResubmitted => NavigationKind::FormResubmit,
+                  NavigationType::BackForward => NavigationKind::BackForward,
+                  NavigationType::Reload => NavigationKind::Reload,
+                  _ => NavigationKind::Other,
+                };
+                let allow = handler(NavigationRequest {
+                  url: uri.to_string(),
+                  kind,
+                  user_initiated: Some(nav_action.is_user_gesture()),
+                  redirect: Some(nav_action.is_redirect()),
+                  main_frame: None,
+                });
                 let pointer = policy_decision.as_ptr();
                 unsafe {
                   if allow {
