@@ -21,6 +21,7 @@ pub use class::wry_web_view::WryWebView;
 use class::wry_web_view_parent::WryWebViewParent;
 use class::{
   document_title_changed_observer::*,
+  history_changed_observer::HistoryChangedObserver,
   url_scheme_handler,
   wry_download_delegate::WryDownloadDelegate,
   wry_navigation_delegate::WryNavigationDelegate,
@@ -210,6 +211,9 @@ pub(crate) struct InnerWebView {
   #[allow(dead_code)]
   // We need this the keep the reference count
   document_title_changed_observer: Option<Retained<DocumentTitleChangedObserver>>,
+  #[allow(dead_code)]
+  // We need this the keep the reference count
+  history_changed_observer: Option<Retained<HistoryChangedObserver>>,
   #[allow(dead_code)]
   // We need this the keep the reference count
   navigation_policy_delegate: Retained<WryNavigationDelegate>,
@@ -649,6 +653,11 @@ impl InnerWebView {
           None
         };
 
+      // History changed handler
+      let history_changed_observer = attributes
+        .history_changed_handler
+        .map(|handler| HistoryChangedObserver::new(webview.clone(), handler));
+
       let pending_scripts = Arc::new(Mutex::new(Some(Vec::new())));
       let has_download_handler = attributes.download_started_handler.is_some();
       // Download handler
@@ -711,6 +720,7 @@ impl InnerWebView {
         pending_scripts,
         ipc_handler_delegate,
         document_title_changed_observer,
+        history_changed_observer,
         navigation_policy_delegate,
         download_delegate,
         ui_delegate,

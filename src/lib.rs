@@ -346,6 +346,7 @@
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod custom_protocol_workaround;
 mod error;
+mod history;
 #[cfg(any(target_os = "android", test))]
 mod inject_initialization_scripts;
 mod permissions;
@@ -400,13 +401,14 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
   ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
 };
 
-use std::{borrow::Cow, collections::HashMap, path::PathBuf, rc::Rc};
+use std::{borrow::Cow, cell::Cell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use http::{Request, Response};
 
 pub use cookie;
 pub use dpi;
 pub use error::*;
+pub use history::HistoryState;
 pub use http;
 pub use permissions::{PermissionKind, PermissionResponse};
 pub use proxy::{ProxyConfig, ProxyEndpoint};
@@ -761,6 +763,11 @@ struct WebViewAttributes<'a> {
   /// Set a handler closure to process page load events.
   pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent, String)>>,
 
+  /// A handler closure called when whether the webview can go back or forward changes.
+  ///
+  /// See [`WebViewBuilder::with_history_changed_handler`].
+  pub history_changed_handler: Option<Box<dyn Fn(HistoryState)>>,
+
   /// Set a proxy configuration for the webview. Supports HTTP CONNECT and SOCKSv5 proxies
   ///
   /// - **macOS**: Requires macOS 14.0+ and the `mac-proxy` feature flag to be enabled.
@@ -881,6 +888,7 @@ impl Default for WebViewAttributes<'_> {
       incognito: false,
       autoplay: true,
       on_page_load_handler: None,
+      history_changed_handler: None,
       proxy_config: None,
       focused: true,
       bounds: Some(Rect {
@@ -1455,6 +1463,30 @@ impl<'a> WebViewBuilder<'a> {
     handler: impl Fn(PageLoadEvent, String) + 'static,
   ) -> Self {
     self.attrs.on_page_load_handler = Some(Box::new(handler));
+    self
+  }
+
+  /// Set a handler called when whether the webview can go back or forward changes.
+  ///
+  /// The handler is called only when the [`HistoryState`] differs from the last one it was called
+  /// with. The first state reported is always passed on.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Windows**: Read on WebView2's `HistoryChanged` event.
+  /// - **macOS / iOS**: Read when `canGoBack` or `canGoForward` changes, observed with KVO. The two
+  ///   properties change one after the other, so a single navigation can briefly report an
+  ///   intermediate state.
+  /// - **Linux**: Read when the `WebKitBackForwardList` emits `changed`.
+  /// - **Android**: Read from `WebViewClient.doUpdateVisitedHistory`. Clearing the history with
+  ///   [`WebView::clear_all_browsing_data`] is not reported.
+  pub fn with_history_changed_handler(mut self, handler: impl Fn(HistoryState) + 'static) -> Self {
+    let last_state = Cell::new(None);
+    self.attrs.history_changed_handler = Some(Box::new(move |state: HistoryState| {
+      if last_state.replace(Some(state)) != Some(state) {
+        handler(state);
+      }
+    }));
     self
   }
 
