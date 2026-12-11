@@ -37,6 +37,7 @@ object Rust {
     @JvmStatic external fun customProtocolHosts(webviewId: String): Array<String>?
     @JvmStatic external fun handleRequest(webviewId: String, request: WebResourceRequest, isDocumentStartScriptEnabled: Boolean): WebResourceResponse?
     @JvmStatic external fun shouldOverride(webviewId: String, url: String): Boolean
+    @JvmStatic external fun shouldOverrideRequest(webviewId: String, url: String, isMainFrame: Boolean, hasGesture: Boolean, redirect: Boolean): Boolean
     @JvmStatic external fun onPageLoading(webviewId: String, url: String)
     @JvmStatic external fun onPageLoaded(webviewId: String, url: String)
     @JvmStatic external fun onEval(webviewId: String, id: Int, result: String)
