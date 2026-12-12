@@ -203,7 +203,8 @@ mod task {
 
   impl Live {
     fn insert(&self, task: &WKTask) {
-      self.0.borrow_mut().insert(ptr::from_ref(task).addr());
+      let inserted = self.0.borrow_mut().insert(ptr::from_ref(task).addr());
+      debug_assert!(inserted, "WebKit started a task that is already live");
     }
 
     /// Removes `task`, returning whether it was there.
