@@ -85,7 +85,7 @@ use std::{
   rc::Rc,
   str::{self, FromStr},
   sync::{Arc, LazyLock, Mutex, RwLock},
-  time::Duration,
+  time::{Duration, SystemTime},
 };
 
 #[cfg(feature = "mac-proxy")]

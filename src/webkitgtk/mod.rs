@@ -30,6 +30,7 @@ use std::{
   collections::HashMap,
   rc::Rc,
   sync::{Arc, Mutex},
+  time::{Duration, SystemTime},
 };
 #[cfg(any(debug_assertions, feature = "devtools"))]
 use webkit2gtk::WebInspectorExt;
