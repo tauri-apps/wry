@@ -1217,11 +1217,9 @@ impl InnerWebView {
 
     let expires = cookie.expiresDate();
     let expires = match expires {
-      Some(datetime) => {
-        cookie::time::OffsetDateTime::from_unix_timestamp(datetime.timeIntervalSince1970() as i64)
-          .ok()
-          .map(cookie::Expiration::DateTime)
-      }
+      Some(datetime) => SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs_f64(datetime.timeIntervalSince1970()))
+        .map(cookie::Expiration::DateTime),
       None => Some(cookie::Expiration::Session),
     };
     if let Some(expires) = expires {
@@ -1256,13 +1254,16 @@ impl InnerWebView {
       );
 
     if let Some(max_age_) = cookie.max_age() {
-      let max_age = NSString::from_str(&max_age_.whole_seconds().to_string());
+      let max_age = NSString::from_str(&max_age_.as_secs().to_string());
       properties.insert(unsafe { NSHTTPCookieMaximumAge }, &*max_age);
       properties.insert(unsafe { NSHTTPCookieVersion }, nstring_1);
     } else if let Some(dt) = cookie.expires_datetime() {
-      let expires = NSDate::dateWithTimeIntervalSince1970(dt.unix_timestamp() as f64);
-      properties.insert(unsafe { NSHTTPCookieExpires }, &*expires);
-      properties.insert(unsafe { NSHTTPCookieVersion }, nstring_0);
+      // Should not fail, ignore invalid expires dates that's earlier than `UNIX_EPOCH`
+      if let Ok(since_unix_epoch) = dt.duration_since(SystemTime::UNIX_EPOCH) {
+        let expires = NSDate::dateWithTimeIntervalSince1970(since_unix_epoch.as_secs() as f64);
+        properties.insert(unsafe { NSHTTPCookieExpires }, &*expires);
+        properties.insert(unsafe { NSHTTPCookieVersion }, nstring_0);
+      }
     }
 
     if let Some(secure) = cookie.secure() {
