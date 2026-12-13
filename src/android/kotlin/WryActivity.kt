@@ -37,6 +37,7 @@ abstract class WryActivity : AppCompatActivity() {
     private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var activityLauncher: ActivityResultLauncher<Intent>
     private var permissionListener: ((Boolean?) -> Unit)? = null
+    private var requestedPermissions: Array<String> = emptyArray()
     private var activityListener: ((ActivityResult?) -> Unit)? = null
     var id: Int = 0
     open val handleBackNavigation: Boolean = true
@@ -49,6 +50,7 @@ abstract class WryActivity : AppCompatActivity() {
 
     fun requestPermissions(permissions: Array<String>, listener: (Boolean?) -> Unit) {
         permissionListener = listener
+        requestedPermissions = permissions
         permissionLauncher.launch(permissions)
     }
 
@@ -121,7 +123,13 @@ abstract class WryActivity : AppCompatActivity() {
             ActivityResultContracts.RequestMultiplePermissions(),
         ) { isGranted ->
             permissionListener?.let { listener ->
-                val allGranted = isGranted.values.all { it }
+                // An interrupted request (e.g. a new intent to a singleTask activity closes the
+                // permission dialog) yields an empty map, and `all` is true for an empty map.
+                val allGranted = if (isGranted.isEmpty()) {
+                    PermissionHelper.hasPermissions(this, requestedPermissions)
+                } else {
+                    isGranted.values.all { it }
+                }
                 listener(allGranted)
             }
         }
