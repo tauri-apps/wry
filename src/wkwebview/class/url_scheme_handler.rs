@@ -184,7 +184,11 @@ extern "C" fn start_task(
   };
 }
 
-/// Encapsulates safety invariants for tasks.
+/// Sends custom protocol responses to WebKit, unless WebKit already stopped the request.
+///
+/// WebKit hands us each request as a task. It stops the task on the main thread when it no longer
+/// wants the response (e.g. a page reload), and calling a stopped task throws an exception.
+/// Responding on the main thread keeps WebKit from stopping a task mid-response.
 mod task {
   use std::mem::ManuallyDrop;
 
@@ -192,22 +196,28 @@ mod task {
 
   type WKTask = ProtocolObject<dyn WKURLSchemeTask>;
 
-  /// The started tasks that haven't been stopped or answered, by address.
+  /// Memory addresses of the tasks we can still respond to.
   struct Live(RefCell<BTreeSet<usize>>);
 
-  static LIVE: MainThreadBound<Live> = MainThreadBound::new(
-    Live(RefCell::new(BTreeSet::new())),
-    // SAFETY: a static's initializer runs at compile time, on no thread.
-    unsafe { MainThreadMarker::new_unchecked() },
-  );
-
   impl Live {
-    fn insert(&self, task: &WKTask) {
-      let inserted = self.0.borrow_mut().insert(ptr::from_ref(task).addr());
-      debug_assert!(inserted, "WebKit started a task that is already live");
+    fn addresses(mtm: MainThreadMarker) -> &'static Self {
+      static LIVE: MainThreadBound<Live> = MainThreadBound::new(
+        Live(RefCell::new(BTreeSet::new())),
+        // SAFETY: a static's initializer runs at compile time, on no thread.
+        unsafe { MainThreadMarker::new_unchecked() },
+      );
+
+      LIVE.get(mtm)
     }
 
-    /// Removes `task`, returning whether it was there.
+    /// Returns `false` if the task already existed.
+    fn insert(&self, task: &WKTask) -> bool {
+      let inserted = self.0.borrow_mut().insert(ptr::from_ref(task).addr());
+      debug_assert!(inserted, "WebKit started a task that is already live");
+      inserted
+    }
+
+    /// Returns `true` if the task was live.
     fn remove(&self, task: &WKTask) -> bool {
       self.0.borrow_mut().remove(&ptr::from_ref(task).addr())
     }
@@ -215,19 +225,19 @@ mod task {
 
   /// A responder's task.
   ///
-  /// It keeps the task retained, so no other task can take its address in [`LIVE`]. Dropping it
-  /// forgets the task. `respond` and `error` do nothing once WebKit stops the task, and take `self`
-  /// to ensure they are the only caller of WebKit, as should any future ones.
+  /// [`Retained`] prevents the task's deallocation, so the allocator can't reuse its address.
+  /// Responding or dropping consumes the `Task`, releasing the task on the main thread. `Task` is
+  /// [`Send`], but its methods take a [`MainThreadMarker`] to force main thread execution.
   pub(super) struct Task(ManuallyDrop<MainThreadBound<Retained<WKTask>>>);
 
   impl Task {
     pub(super) fn start(mtm: MainThreadMarker, task: &WKTask) -> Self {
-      LIVE.get(mtm).insert(task);
+      Live::addresses(mtm).insert(task);
       Self(ManuallyDrop::new(MainThreadBound::new(task.retain(), mtm)))
     }
 
     pub(super) fn stop(mtm: MainThreadMarker, task: &WKTask) {
-      LIVE.get(mtm).remove(task);
+      Live::addresses(mtm).remove(task);
     }
 
     pub(super) fn respond(
@@ -246,7 +256,6 @@ mod task {
       }
     }
 
-    /// Fails with a bad server response.
     pub(super) fn error(self, mtm: MainThreadMarker) {
       let Some(task) = self.take(mtm) else { return };
 
@@ -256,13 +265,13 @@ mod task {
       };
     }
 
-    /// Forgets the task, returning it unless WebKit stopped it.
+    /// Takes out the tracked task, returning `None` if WebKit stopped it.
     ///
-    /// Don't hold onto the returned task. WebKit stops tasks on the main thread, which the
-    /// caller is running on, so the task is only safe to call until the caller returns.
+    /// Don't hold onto the returned task or its address. Calling the task after a response throws.
+    /// Once the [`Retained`] drops, the allocator can reuse the address.
     fn take(self, mtm: MainThreadMarker) -> Option<Retained<WKTask>> {
       let task = self.0.get(mtm);
-      LIVE.get(mtm).remove(task).then(|| task.retain())
+      Live::addresses(mtm).remove(task).then(|| task.retain())
     }
   }
 
@@ -271,10 +280,11 @@ mod task {
       // SAFETY: The `ManuallyDrop` is never used again.
       let task = unsafe { ManuallyDrop::take(&mut self.0) };
 
-      // `drop` can be called from any thread, but the task must eventually be released on main.
+      // `drop` can run on any thread. Remove the address and drop the `Retained` together on main,
+      // where nothing can run between them.
       on_main(move |mtm| {
-        let task = task.into_inner(mtm);
-        LIVE.get(mtm).remove(&task);
+        let task: Retained<_> = task.into_inner(mtm);
+        Live::addresses(mtm).remove(&task);
       });
     }
   }
