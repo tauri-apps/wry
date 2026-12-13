@@ -1108,7 +1108,7 @@ impl InnerWebView {
     let expires = cookie.expires();
     let expires = match expires {
       Some(datetime) => SystemTime::UNIX_EPOCH
-        .checked_add(Duration::from_secs_f64(datetime.to_unix()))
+        .checked_add(Duration::from_secs(datetime.to_unix() as u64))
         .map(cookie::Expiration::DateTime),
       None => Some(cookie::Expiration::Session),
     };
