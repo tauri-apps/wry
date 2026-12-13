@@ -34,9 +34,9 @@ use windows::{
 use self::drag_drop::DragDropController;
 use super::Theme;
 use crate::{
-  Error, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent,
-  PermissionKind, PermissionResponse, RGBA, Rect, RequestAsyncResponder, Result, WebViewAttributes,
-  custom_protocol_workaround, proxy::ProxyConfig,
+  Error, HistoryState, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener, NewWindowResponse,
+  PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect, RequestAsyncResponder, Result,
+  WebViewAttributes, custom_protocol_workaround, proxy::ProxyConfig,
 };
 
 type EventRegistrationToken = i64;
@@ -778,6 +778,29 @@ impl InnerWebView {
 
             on_page_load_handler(PageLoadEvent::Finished, Self::url_from_webview(&webview)?);
 
+            Ok(())
+          })),
+          token,
+        )?;
+      }
+
+      // History changed handler
+      if let Some(history_changed_handler) = attributes.history_changed_handler.take() {
+        webview.add_HistoryChanged(
+          &HistoryChangedEventHandler::create(Box::new(move |webview, _| {
+            let Some(webview) = webview else {
+              return Ok(());
+            };
+
+            let mut can_go_back = BOOL::default();
+            webview.CanGoBack(&mut can_go_back)?;
+            let mut can_go_forward = BOOL::default();
+            webview.CanGoForward(&mut can_go_forward)?;
+
+            history_changed_handler(HistoryState {
+              can_go_back: can_go_back.as_bool(),
+              can_go_forward: can_go_forward.as_bool(),
+            });
             Ok(())
           })),
           token,
