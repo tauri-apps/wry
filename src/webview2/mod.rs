@@ -14,6 +14,7 @@ use std::{
   path::PathBuf,
   rc::Rc,
   sync::{LazyLock, mpsc},
+  time::{Duration, SystemTime},
 };
 
 use dpi::{PhysicalPosition, PhysicalSize};
@@ -1781,8 +1782,8 @@ impl InnerWebView {
 
       let expires = match expires {
         _ if expires == -1.0 || is_session.as_bool() => Some(cookie::Expiration::Session),
-        datetime => cookie::time::OffsetDateTime::from_unix_timestamp(datetime as _)
-          .ok()
+        datetime => SystemTime::UNIX_EPOCH
+          .checked_add(Duration::from_secs_f64(datetime))
           .map(cookie::Expiration::DateTime),
       };
       if let Some(expires) = expires {
@@ -1800,18 +1801,31 @@ impl InnerWebView {
     unsafe {
       let name = HSTRING::from(cookie.name());
       let value = HSTRING::from(cookie.value());
-      let domain = cookie.domain().map(HSTRING::from).unwrap_or_default();
+      // WebView2 requires a full match with the leading dot, so we must use `domain_verbatim` here
+      let domain = cookie
+        .domain_verbatim()
+        .map(HSTRING::from)
+        .unwrap_or_default();
       let path = cookie.path().map(HSTRING::from).unwrap_or_default();
 
       let win32_cookie = cookie_manager.CreateCookie(&name, &value, &domain, &path)?;
 
       let expires = if let Some(max_age) = cookie.max_age() {
-        let expires_ = cookie::time::OffsetDateTime::now_utc()
-          .saturating_add(max_age)
-          .unix_timestamp();
-        Some(expires_)
+        let expires = SystemTime::now()
+          .checked_add(max_age)
+          .and_then(|dt|
+            // Should not fail, `SystemTime::now` should be after `UNIX_EPOCH`
+            dt.duration_since(SystemTime::UNIX_EPOCH).ok())
+          .map(|expires| expires.as_secs() as i64)
+          .unwrap_or(i64::MAX);
+        Some(expires)
       } else {
-        cookie.expires_datetime().map(|dt| dt.unix_timestamp())
+        cookie
+          .expires_datetime()
+          .and_then(|dt|
+            // Should not fail, ignore invalid expires dates that's earlier than `UNIX_EPOCH`
+            dt.duration_since(SystemTime::UNIX_EPOCH).ok())
+          .map(|since_unix_epoch| since_unix_epoch.as_secs() as i64)
       };
       if let Some(expires) = expires {
         win32_cookie.SetExpires(expires as f64)?;
