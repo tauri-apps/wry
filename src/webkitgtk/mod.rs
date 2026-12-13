@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use dpi::LogicalPosition;
-use dpi::LogicalSize;
+use dpi::{LogicalPosition, LogicalSize};
 use ffi::CookieManageExt;
 #[cfg(feature = "x11")]
 use gdkx11::{
