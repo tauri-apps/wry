@@ -59,10 +59,19 @@ impl From<windows::core::Error> for Error {
   }
 }
 
+// Own the window as soon as it is created, even if WebView2 setup fails.
+struct WebViewContainer(HWND);
+
+impl Drop for WebViewContainer {
+  fn drop(&mut self) {
+    let _ = unsafe { DestroyWindow(self.0) };
+  }
+}
+
 pub(crate) struct InnerWebView {
   id: String,
   parent: RefCell<HWND>,
-  hwnd: HWND,
+  container: WebViewContainer,
   is_child: bool,
   pub controller: ICoreWebView2Controller,
   pub webview: ICoreWebView2,
@@ -84,7 +93,6 @@ impl Drop for InnerWebView {
     if !self.is_child {
       unsafe { Self::dettach_parent_subclass(*self.parent.borrow()) }
     }
-    let _ = unsafe { DestroyWindow(self.hwnd) };
   }
 }
 
@@ -125,7 +133,8 @@ impl InnerWebView {
   ) -> Result<Self> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 
-    let hwnd = Self::create_container_hwnd(parent, &attributes, is_child)?;
+    let container = Self::create_container(parent, &attributes, is_child)?;
+    let hwnd = container.0;
 
     let drop_handler = attributes.drag_drop_handler.take();
     let bounds = attributes.bounds;
@@ -153,16 +162,10 @@ impl InnerWebView {
       background_color,
       pl_attrs.profile_name.as_deref(),
     )?;
-    let webview = Self::init_webview(
-      parent,
-      hwnd,
-      id.clone(),
-      attributes,
-      &env,
-      &controller,
-      pl_attrs,
-      is_child,
-    )?;
+    let webview = Self::init_webview(hwnd, id.clone(), attributes, &env, &controller, pl_attrs)
+      .inspect_err(|_| {
+        let _ = unsafe { controller.Close() };
+      })?;
 
     let drag_drop_controller = drop_handler.map(|handler| {
       // Disable file drops, so our handler can capture it
@@ -181,7 +184,7 @@ impl InnerWebView {
     let w = Self {
       id,
       parent: RefCell::new(parent),
-      hwnd,
+      container,
       controller,
       is_child,
       webview,
@@ -192,6 +195,8 @@ impl InnerWebView {
     if is_child {
       w.set_bounds(bounds.unwrap_or_default())?;
     } else {
+      // The subclass holds a controller reference until InnerWebView detaches it.
+      unsafe { Self::attach_parent_subclass(parent, &w.controller) };
       w.resize_to_parent()?;
     }
 
@@ -199,11 +204,11 @@ impl InnerWebView {
   }
 
   #[inline]
-  fn create_container_hwnd(
+  fn create_container(
     parent: HWND,
     attributes: &WebViewAttributes,
     is_child: bool,
-  ) -> Result<HWND> {
+  ) -> Result<WebViewContainer> {
     unsafe extern "system" fn default_window_proc(
       hwnd: HWND,
       msg: u32,
@@ -312,6 +317,7 @@ impl InnerWebView {
       )?
     };
 
+    let container = WebViewContainer(hwnd);
     unsafe {
       SetWindowPos(
         hwnd,
@@ -324,7 +330,7 @@ impl InnerWebView {
       )
     }?;
 
-    Ok(hwnd)
+    Ok(container)
   }
 
   #[inline]
@@ -469,17 +475,14 @@ impl InnerWebView {
     webview2_com::wait_with_pump(rx)?
   }
 
-  #[allow(clippy::too_many_arguments)]
   #[inline]
   fn init_webview(
-    parent: HWND,
     hwnd: HWND,
     webview_id: String,
     mut attributes: WebViewAttributes,
     env: &ICoreWebView2Environment,
     controller: &ICoreWebView2Controller,
     pl_attrs: super::PlatformSpecificWebViewAttributes,
-    is_child: bool,
   ) -> Result<ICoreWebView2> {
     let webview = unsafe { controller.CoreWebView2()? };
 
@@ -642,11 +645,6 @@ impl InnerWebView {
     } else if let Some(html) = attributes.html {
       let html = HSTRING::from(html);
       unsafe { webview.NavigateToString(&html)? };
-    }
-
-    // Subclass parent for resizing and focus
-    if !is_child {
-      unsafe { Self::attach_parent_subclass(parent, controller) };
     }
 
     unsafe {
@@ -1574,7 +1572,7 @@ impl InnerWebView {
 
   #[inline]
   pub fn hwnd(&self) -> HWND {
-    self.hwnd
+    self.container.0
   }
 
   pub fn eval(
@@ -1640,13 +1638,14 @@ impl InnerWebView {
     let mut bounds = Rect::default();
     let mut rect = RECT::default();
     if self.is_child {
-      unsafe { GetClientRect(self.hwnd, &mut rect)? };
+      let hwnd = self.hwnd();
+      unsafe { GetClientRect(hwnd, &mut rect)? };
 
       let position_point = &mut [POINT {
         x: rect.left,
         y: rect.top,
       }];
-      unsafe { MapWindowPoints(Some(self.hwnd), Some(*self.parent.borrow()), position_point) };
+      unsafe { MapWindowPoints(Some(hwnd), Some(*self.parent.borrow()), position_point) };
 
       bounds.position = PhysicalPosition::new(position_point[0].x, position_point[0].y).into();
     } else {
@@ -1672,7 +1671,7 @@ impl InnerWebView {
       })?;
 
       SetWindowPos(
-        self.hwnd,
+        self.hwnd(),
         None,
         position.x,
         position.y,
@@ -1686,7 +1685,7 @@ impl InnerWebView {
   }
 
   pub fn set_bounds(&self, bounds: Rect) -> Result<()> {
-    let dpi = unsafe { util::hwnd_dpi(self.hwnd) };
+    let dpi = unsafe { util::hwnd_dpi(self.hwnd()) };
     let scale_factor = util::dpi_to_scale_factor(dpi);
     let size = bounds.size.to_physical::<i32>(scale_factor);
     let position = bounds.position.to_physical(scale_factor);
@@ -1702,7 +1701,7 @@ impl InnerWebView {
   pub fn set_visible(&self, visible: bool) -> Result<()> {
     unsafe {
       let _ = ShowWindow(
-        self.hwnd,
+        self.hwnd(),
         match visible {
           true => SW_SHOW,
           false => SW_HIDE,
@@ -1915,7 +1914,7 @@ impl InnerWebView {
     let parent = HWND(parent as _);
 
     unsafe {
-      SetParent(self.hwnd, Some(parent))?;
+      SetParent(self.hwnd(), Some(parent))?;
       let previous_parent = self.parent.replace(parent);
 
       if !self.is_child {
@@ -2074,4 +2073,58 @@ fn is_windows_7() -> bool {
   let v = windows_version::OsVersion::current();
   // windows 7 is 6.1
   v.major == 6 && v.minor == 1
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::{WebViewBuilder, WebViewBuilderExtWindows};
+  use tao::{
+    event_loop::EventLoopBuilder,
+    platform::windows::{EventLoopBuilderExtWindows, WindowExtWindows},
+    window::WindowBuilder,
+  };
+
+  #[test]
+  #[cfg_attr(miri, ignore)]
+  fn failed_build_releases_container_and_handlers() {
+    let event_loop = EventLoopBuilder::new().with_any_thread(true).build();
+    let window = WindowBuilder::new()
+      .with_visible(false)
+      .build(&event_loop)
+      .unwrap();
+    let parent = HWND(window.hwnd() as _);
+    let window_proc = unsafe { GetWindowLongPtrW(parent, GWLP_WNDPROC) };
+    let builder = || {
+      WebViewBuilder::new()
+        .with_visible(false)
+        .with_focused(false)
+        .with_browser_extensions_enabled(true)
+    };
+
+    for is_child in [false, true] {
+      let messages = Rc::new(Cell::new(0));
+      let counter = messages.clone();
+      // Passing a file as the extensions directory fails after controller setup.
+      let invalid = builder()
+        .with_ipc_handler(move |_| counter.set(counter.get() + 1))
+        .with_extensions_path(std::env::current_exe().unwrap());
+      let result = if is_child {
+        invalid.build_as_child(&window)
+      } else {
+        invalid.build(&window)
+      };
+      assert!(result.is_err());
+
+      unsafe {
+        assert!(IsWindow(Some(parent)).as_bool());
+        assert!(FindWindowExW(Some(parent), None, w!("WRY_WEBVIEW"), PCWSTR::null()).is_err());
+        assert_eq!(GetWindowLongPtrW(parent, GWLP_WNDPROC), window_proc);
+      }
+      assert_eq!(Rc::strong_count(&messages), 1);
+    }
+
+    // A valid build on the same host must still succeed.
+    builder().build(&window).unwrap();
+  }
 }
