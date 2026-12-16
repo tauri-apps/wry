@@ -1123,7 +1123,7 @@ impl InnerWebView {
     let mut soup_cookie = soup::Cookie::new(
       cookie.name(),
       cookie.value(),
-      cookie.domain().unwrap_or(""),
+      cookie.domain_verbatim().unwrap_or(""),
       cookie.path().unwrap_or(""),
       cookie
         .max_age()

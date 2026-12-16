@@ -1239,7 +1239,7 @@ impl InnerWebView {
     let value = NSString::from_str(cookie.value());
     let path = cookie.path().map_or_else(NSString::new, NSString::from_str);
     let domain = cookie
-      .domain()
+      .domain_verbatim()
       .map_or_else(NSString::new, NSString::from_str);
 
     let properties: Retained<NSMutableDictionary<NSHTTPCookiePropertyKey, AnyObject>> =

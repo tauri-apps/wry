@@ -2161,6 +2161,12 @@ impl WebView {
   }
 
   /// Get a list of cookies for specific url.
+  ///
+  /// ## Examples
+  ///
+  /// ```ignore
+  /// webview.cookies_for_url("https://example.com");
+  /// ```
   pub fn cookies_for_url(&self, url: &str) -> Result<Vec<cookie::Cookie<'static>>> {
     self.webview.cookies_for_url(url)
   }
