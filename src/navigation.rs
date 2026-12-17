@@ -1,6 +1,6 @@
 /// A navigation the webview is about to perform.
 ///
-/// See [`crate::WebViewBuilder::with_navigation_request_handler`].
+/// See [`crate::WebViewBuilder::with_navigation_handler`].
 ///
 /// ## Platform-specific
 ///
