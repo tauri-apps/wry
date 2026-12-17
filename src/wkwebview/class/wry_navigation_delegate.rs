@@ -17,7 +17,7 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 use objc2_web_kit::WKWebView;
 
 use crate::{
-  LoadFailure, PageLoadEvent, WryWebView, url_from_webview,
+  PageLoadEvent,
   wkwebview::{
     download::{navigation_download_action, navigation_download_response},
     navigation::{
@@ -34,8 +34,7 @@ pub struct WryNavigationDelegateIvars {
   pub has_download_handler: bool,
   pub navigation_policy_function: Box<dyn Fn(String) -> bool>,
   pub download_delegate: Option<Retained<WryDownloadDelegate>>,
-  pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent)>>,
-  pub load_failed_handler: Option<Box<dyn Fn(LoadFailure)>>,
+  pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent, String)>>,
   pub on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
 }
 
@@ -128,13 +127,11 @@ define_class!(
 impl WryNavigationDelegate {
   #[allow(clippy::too_many_arguments)]
   pub fn new(
-    webview: Retained<WryWebView>,
     pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
     has_download_handler: bool,
     navigation_handler: Option<Box<dyn Fn(String) -> bool>>,
     download_delegate: Option<Retained<WryDownloadDelegate>>,
     on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent, String)>>,
-    load_failed_handler: Option<Box<dyn Fn(LoadFailure)>>,
     on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
     mtm: MainThreadMarker,
   ) -> Retained<Self> {
@@ -143,15 +140,6 @@ impl WryNavigationDelegate {
         .as_ref()
         .is_none_or(|navigation_handler| (navigation_handler)(url))
     });
-
-    let on_page_load_handler = if let Some(handler) = on_page_load_handler {
-      let custom_handler = Box::new(move |event| {
-        handler(event, url_from_webview(&webview).unwrap_or_default());
-      }) as Box<dyn Fn(PageLoadEvent)>;
-      Some(custom_handler)
-    } else {
-      None
-    };
 
     let on_web_content_process_terminate_handler =
       if let Some(handler) = on_web_content_process_terminate_handler {
@@ -171,7 +159,6 @@ impl WryNavigationDelegate {
         has_download_handler,
         download_delegate,
         on_page_load_handler,
-        load_failed_handler,
         on_web_content_process_terminate_handler,
       });
 

@@ -17,7 +17,7 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 #[cfg(target_os = "macos")]
 use objc2_web_kit::WKWebView;
 
-use crate::{LoadError, LoadFailure, PageLoadEvent, url_from_webview};
+use crate::{LoadError, PageLoadEvent, url_from_webview};
 
 use super::class::wry_navigation_delegate::WryNavigationDelegate;
 
@@ -29,7 +29,10 @@ pub(crate) fn did_commit_navigation(
   unsafe {
     // Call on_load_handler
     if let Some(on_page_load) = &this.ivars().on_page_load_handler {
-      on_page_load(PageLoadEvent::Started);
+      on_page_load(
+        PageLoadEvent::Started,
+        url_from_webview(webview).unwrap_or_default(),
+      );
     }
 
     // Inject scripts
@@ -59,11 +62,14 @@ pub(crate) fn did_commit_navigation(
 
 pub(crate) fn did_finish_navigation(
   this: &WryNavigationDelegate,
-  _webview: &WKWebView,
+  webview: &WKWebView,
   _navigation: &WKNavigation,
 ) {
   if let Some(on_page_load) = &this.ivars().on_page_load_handler {
-    on_page_load(PageLoadEvent::Finished);
+    on_page_load(
+      PageLoadEvent::Finished,
+      url_from_webview(webview).unwrap_or_default(),
+    );
   }
 }
 
@@ -73,7 +79,7 @@ pub(crate) fn did_fail_navigation(
   error: &NSError,
   provisional: bool,
 ) {
-  let Some(load_failed_handler) = &this.ivars().load_failed_handler else {
+  let Some(on_page_load) = &this.ivars().on_page_load_handler else {
     return;
   };
   let Some(load_error) = load_error(error) else {
@@ -93,10 +99,10 @@ pub(crate) fn did_fail_navigation(
         .flatten()
     });
 
-  load_failed_handler(LoadFailure {
-    url: failing_url.unwrap_or_default(),
-    error: load_error,
-  });
+  on_page_load(
+    PageLoadEvent::Failed(load_error),
+    failing_url.unwrap_or_default(),
+  );
 }
 
 /// Maps a navigation error to a [`LoadError`], `None` for a cancelled navigation.

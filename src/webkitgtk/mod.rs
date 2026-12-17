@@ -28,6 +28,7 @@ use std::ffi::c_ulong;
 #[cfg(any(debug_assertions, feature = "devtools"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
+  cell::Cell,
   collections::HashMap,
   rc::Rc,
   sync::{Arc, Mutex},
@@ -54,9 +55,9 @@ use x11_dl::xlib::*;
 pub use web_context::WebContextImpl;
 
 use crate::{
-  Error, LoadError, LoadFailure, NewWindowFeatures, NewWindowOpener, NewWindowResponse,
-  PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect, Result, WebViewAttributes,
-  proxy::ProxyConfig, web_context::WebContext,
+  Error, LoadError, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent,
+  PermissionKind, PermissionResponse, RGBA, Rect, Result, WebViewAttributes, proxy::ProxyConfig,
+  web_context::WebContext,
 };
 
 use self::web_context::WebContextExt;
@@ -490,25 +491,36 @@ impl InnerWebView {
 
     // Page load handler
     if let Some(on_page_load_handler) = attributes.on_page_load_handler.take() {
+      // WebKitGTK emits Finished right after load-failed, then loads its error page, which emits
+      // the events of a regular load. Neither is passed on, the failure was reported in their place.
+      #[derive(Clone, Copy, PartialEq)]
+      enum Load {
+        Page,
+        Failed,
+        ErrorPage,
+      }
+      let load = Rc::new(Cell::new(Load::Page));
+      let on_page_load_handler = Rc::new(on_page_load_handler);
+
+      let load_ = load.clone();
+      let on_page_load_handler_ = on_page_load_handler.clone();
       webview.connect_load_changed(move |webview, load_event| match load_event {
-        LoadEvent::Committed => {
-          on_page_load_handler(PageLoadEvent::Started, webview.uri().unwrap().to_string());
+        LoadEvent::Started => load_.set(match load_.get() {
+          Load::Failed => Load::ErrorPage,
+          _ => Load::Page,
+        }),
+        LoadEvent::Committed if load_.get() == Load::Page => {
+          on_page_load_handler_(PageLoadEvent::Started, webview.uri().unwrap().to_string());
         }
-        LoadEvent::Finished => {
-          on_page_load_handler(PageLoadEvent::Finished, webview.uri().unwrap().to_string());
+        LoadEvent::Finished if load_.get() == Load::Page => {
+          on_page_load_handler_(PageLoadEvent::Finished, webview.uri().unwrap().to_string());
         }
         _ => (),
       });
-    }
-
-    // Load failed handler
-    if let Some(load_failed_handler) = attributes.load_failed_handler.take() {
       webview.connect_load_failed(move |_webview, _load_event, failing_uri, error| {
-        if let Some(load_error) = load_error(error) {
-          load_failed_handler(LoadFailure {
-            url: failing_uri.to_string(),
-            error: load_error,
-          });
+        if let Some(error) = load_error(error) {
+          load.set(Load::Failed);
+          on_page_load_handler(PageLoadEvent::Failed(error), failing_uri.to_string());
         }
         // let WebKitGTK show its error page
         false

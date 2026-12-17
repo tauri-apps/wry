@@ -17,12 +17,12 @@ use ndk::looper::{FdEvent, ThreadLooper};
 use std::os::fd::{AsFd, AsRawFd};
 
 use super::{
-  ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, IPC, LOAD_FAILED_HANDLER,
-  ON_LOAD_HANDLER, PERMISSION_HANDLER, REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE,
+  ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, IPC, ON_LOAD_HANDLER,
+  PERMISSION_HANDLER, REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE,
   main_pipe::{MAIN_PIPE, MainPipe},
 };
 
-use crate::{LoadError, LoadFailure, PageLoadEvent, PermissionKind, PermissionResponse};
+use crate::{LoadError, PageLoadEvent, PermissionKind, PermissionResponse};
 
 #[macro_export]
 macro_rules! android_binding {
@@ -82,7 +82,7 @@ macro_rules! android_binding {
       $domain,
       $package,
       Rust,
-      onLoadFailed,
+      onPageLoadFailed,
       [JString, JString, jint]
     );
     android_fn!($domain, $package, Rust, ipc, [JString, JString, JString]);
@@ -524,7 +524,7 @@ pub unsafe fn onPageLoaded(mut env: JNIEnv, _: JClass, webview_id: JString, url:
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn onLoadFailed(
+pub unsafe fn onPageLoadFailed(
   mut env: JNIEnv,
   _: JClass,
   webview_id: JString,
@@ -535,11 +535,9 @@ pub unsafe fn onLoadFailed(
     (Ok(url), Ok(webview_id)) => {
       let url = url.to_string_lossy().to_string();
       let webview_id = webview_id.to_string_lossy().to_string();
-      if let Some(load_failed) = LOAD_FAILED_HANDLER.lock().unwrap().get(&webview_id) {
-        (load_failed.handler)(LoadFailure {
-          url,
-          error: load_error_from_android_error(code),
-        })
+      if let Some(on_load) = ON_LOAD_HANDLER.lock().unwrap().get(&webview_id) {
+        let error = load_error_from_android_error(code);
+        (on_load.handler)(PageLoadEvent::Failed(error), url)
       }
     }
     (Err(_e), _) | (_, Err(_e)) => {

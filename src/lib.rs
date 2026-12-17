@@ -409,7 +409,7 @@ pub use cookie;
 pub use dpi;
 pub use error::*;
 pub use http;
-pub use load::{LoadError, LoadFailure};
+pub use load::LoadError;
 pub use permissions::{PermissionKind, PermissionResponse};
 pub use proxy::{ProxyConfig, ProxyEndpoint};
 pub use web_context::WebContext;
@@ -763,11 +763,6 @@ struct WebViewAttributes<'a> {
   /// Set a handler closure to process page load events.
   pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent, String)>>,
 
-  /// A handler closure called when a main-frame load ends without a response from the server.
-  ///
-  /// See [`WebViewBuilder::with_load_failed_handler`].
-  pub load_failed_handler: Option<Box<dyn Fn(LoadFailure)>>,
-
   /// Set a proxy configuration for the webview. Supports HTTP CONNECT and SOCKSv5 proxies
   ///
   /// - **macOS**: Requires macOS 14.0+ and the `mac-proxy` feature flag to be enabled.
@@ -888,7 +883,6 @@ impl Default for WebViewAttributes<'_> {
       incognito: false,
       autoplay: true,
       on_page_load_handler: None,
-      load_failed_handler: None,
       proxy_config: None,
       focused: true,
       bounds: Some(Rect {
@@ -1459,45 +1453,24 @@ impl<'a> WebViewBuilder<'a> {
 
   /// Set a handler to process page loading events.
   ///
+  /// The handler receives the event and the URL of the page. For [`PageLoadEvent::Failed`] it is
+  /// the URL that failed to load, empty when the platform does not report it.
+  ///
+  /// Only the main frame is reported. Cancelled loads, for example when the user navigates away
+  /// before the page loaded, are not failures.
+  ///
   /// ## Platform-specific
   ///
-  /// - **Windows / Linux / Android**: [`PageLoadEvent::Finished`] is also emitted for a load that
-  ///   failed, for example when the platform shows its error page.
-  /// - **macOS / iOS**: Nothing is emitted for a load that fails before the page is committed, and
-  ///   a load that fails after it is committed emits [`PageLoadEvent::Started`] but no
-  ///   [`PageLoadEvent::Finished`].
-  ///
-  /// Use [`Self::with_load_failed_handler`] to be told about failed loads.
+  /// - **Windows**: WebView2 ends a navigation that became a download, one that was superseded, and
+  ///   the one it starts again after a network error as aborted. Nothing is emitted for those. On
+  ///   WebView2 Runtime versions without `ICoreWebView2NavigationCompletedEventArgs2`, some HTTP
+  ///   error responses may be reported as [`PageLoadEvent::Failed`].
+  /// - **Linux / Android**: [`PageLoadEvent::Finished`] is also emitted for a cancelled load.
   pub fn with_on_page_load_handler(
     mut self,
     handler: impl Fn(PageLoadEvent, String) + 'static,
   ) -> Self {
     self.attrs.on_page_load_handler = Some(Box::new(handler));
-    self
-  }
-
-  /// Set a handler called when a main-frame load ends without a response from the server.
-  ///
-  /// Only failures of the main frame are reported. A response with an HTTP error status (404,
-  /// 500, ...) is a response, not a failure. Cancelled loads, for example when the user navigates
-  /// away before the page loaded or a navigation handler denies the navigation, are not reported.
-  ///
-  /// ## Platform-specific
-  ///
-  /// - **Windows / Linux / Android**: The platform still shows its built-in error page.
-  /// - **Windows**: WebView2 ends a navigation that became a download, and the navigation it
-  ///   starts again after a network error, with `CONNECTION_ABORTED`, so that status is not
-  ///   reported. A refused connection is reported as [`LoadError::Other`]: WebView2 gives it no
-  ///   specific status. On WebView2 Runtime versions without
-  ///   `ICoreWebView2NavigationCompletedEventArgs2`, the HTTP status is unknown and some HTTP error
-  ///   responses may be reported as [`LoadError::Other`].
-  /// - **macOS / iOS**: Reported from `webView:didFailProvisionalNavigation:withError:` and
-  ///   `webView:didFailNavigation:withError:`.
-  /// - **Linux**: Reported from `WebKitWebView::load-failed`.
-  /// - **Android**: Reported from `WebViewClient.onReceivedError`. TLS certificate errors
-  ///   (`onReceivedSslError`) are not reported, and [`LoadError::Offline`] is never produced.
-  pub fn with_load_failed_handler(mut self, handler: impl Fn(LoadFailure) + 'static) -> Self {
-    self.attrs.load_failed_handler = Some(Box::new(handler));
     self
   }
 
@@ -2688,12 +2661,18 @@ pub enum Theme {
 /// Each value can be 0..255 inclusive.
 pub type RGBA = (u8, u8, u8, u8);
 
-/// Type of of page loading event
+/// Type of page loading event
+#[non_exhaustive]
 pub enum PageLoadEvent {
   /// Indicates that the content of the page has started loading
   Started,
-  /// Indicates that the page content has finished loading
+  /// Indicates that the page content has finished loading. A response with an HTTP error status
+  /// (404, 500, ...) is a page like any other
   Finished,
+  /// Indicates that the page could not be loaded: the load ended without a response from the
+  /// server. Emitted instead of [`PageLoadEvent::Finished`], also when the platform shows its
+  /// built-in error page. [`PageLoadEvent::Started`] may not have been emitted before
+  Failed(LoadError),
 }
 
 /// Background throttling policy

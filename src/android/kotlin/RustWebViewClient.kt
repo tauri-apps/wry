@@ -30,6 +30,8 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
     private var replacedPageUrl: String? = null
     // the custom protocol host URL to reload once its page commits, so the reload replaces its history entry
     private var reloadOnCommitUrl: String? = null
+    // the WebView always calls onPageFinished right after onReceivedError for a main-frame load
+    private var skipNextPageFinished = false
 
     private val assetLoader = Rust.assetLoaderDomain(webView.id)?.let { domain ->
         WebViewAssetLoader.Builder()
@@ -132,6 +134,11 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
     override fun onPageFinished(view: WebView, url: String) {
         // the replaced page can still finish before the reload starts; it never reported onPageLoading
         if (url == replacedPageUrl) return
+        // the failure was already reported in its place
+        if (skipNextPageFinished) {
+            skipNextPageFinished = false
+            return
+        }
         Rust.onPageLoaded((view as RustWebView).id, url)
     }
 
@@ -154,7 +161,8 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
         } else {
             // custom protocol host loads are recovered by onPageStarted, they are not failures of the app's page
             if (request.isForMainFrame && !isCustomProtocolHost(request.url)) {
-                Rust.onLoadFailed((view as RustWebView).id, request.url.toString(), error.errorCode)
+                skipNextPageFinished = true
+                Rust.onPageLoadFailed((view as RustWebView).id, request.url.toString(), error.errorCode)
             }
             super.onReceivedError(view, request, error)
         }

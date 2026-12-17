@@ -1,18 +1,6 @@
-/// A main-frame load that ended without a response from the server.
-///
-/// See [`crate::WebViewBuilder::with_load_failed_handler`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct LoadFailure {
-  /// The URL that failed to load, empty when the platform does not report it.
-  pub url: String,
-  /// Why the load failed.
-  pub error: LoadError,
-}
-
 /// The reason a load failed.
 ///
-/// See [`crate::WebViewBuilder::with_load_failed_handler`].
+/// See [`crate::PageLoadEvent::Failed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LoadError {
@@ -29,8 +17,8 @@ pub enum LoadError {
   ///
   /// ## Platform-specific
   ///
-  /// - **Windows**: A refused connection is reported as [`LoadError::Other`], and an aborted
-  ///   connection is not reported.
+  /// - **Windows**: WebView2 has no specific status for a refused connection, so it is reported as
+  ///   [`LoadError::Other`]. An aborted connection is not reported.
   ConnectionFailed,
   /// The server did not respond in time.
   Timeout,

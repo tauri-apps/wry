@@ -34,9 +34,9 @@ use windows::{
 use self::drag_drop::DragDropController;
 use super::Theme;
 use crate::{
-  Error, LoadError, LoadFailure, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener,
-  NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect,
-  RequestAsyncResponder, Result, WebViewAttributes, custom_protocol_workaround, proxy::ProxyConfig,
+  Error, LoadError, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener, NewWindowResponse,
+  PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect, RequestAsyncResponder, Result,
+  WebViewAttributes, custom_protocol_workaround, proxy::ProxyConfig,
 };
 
 type EventRegistrationToken = i64;
@@ -753,37 +753,6 @@ impl InnerWebView {
         )?;
       }
 
-      // Page load handler
-      if let Some(on_page_load_handler) = attributes.on_page_load_handler.take() {
-        let on_page_load_handler = Rc::new(on_page_load_handler);
-        let on_page_load_handler_ = on_page_load_handler.clone();
-
-        webview.add_ContentLoading(
-          &ContentLoadingEventHandler::create(Box::new(move |webview, _| {
-            let Some(webview) = webview else {
-              return Ok(());
-            };
-
-            on_page_load_handler_(PageLoadEvent::Started, Self::url_from_webview(&webview)?);
-
-            Ok(())
-          })),
-          token,
-        )?;
-        webview.add_NavigationCompleted(
-          &NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
-            let Some(webview) = webview else {
-              return Ok(());
-            };
-
-            on_page_load_handler(PageLoadEvent::Finished, Self::url_from_webview(&webview)?);
-
-            Ok(())
-          })),
-          token,
-        )?;
-      }
-
       // Navigation handler
       if let Some(nav_callback) = attributes.navigation_handler.take() {
         webview.add_NavigationStarting(
@@ -807,8 +776,24 @@ impl InnerWebView {
         )?;
       }
 
-      // Load failed handler
-      if let Some(load_failed_handler) = attributes.load_failed_handler.take() {
+      // Page load handler
+      if let Some(on_page_load_handler) = attributes.on_page_load_handler.take() {
+        let on_page_load_handler = Rc::new(on_page_load_handler);
+        let on_page_load_handler_ = on_page_load_handler.clone();
+
+        webview.add_ContentLoading(
+          &ContentLoadingEventHandler::create(Box::new(move |webview, _| {
+            let Some(webview) = webview else {
+              return Ok(());
+            };
+
+            on_page_load_handler_(PageLoadEvent::Started, Self::url_from_webview(&webview)?);
+
+            Ok(())
+          })),
+          token,
+        )?;
+
         // NavigationCompleted has no URL, and the source is still the previous page when no error
         // page commits, so keep the URL of the latest navigation from its NavigationStarting. A new
         // navigation supersedes the previous one, whose completion is aborted or cancelled and not
@@ -859,30 +844,25 @@ impl InnerWebView {
 
             let mut is_success = BOOL::default();
             args.IsSuccess(&mut is_success)?;
-            if is_success.as_bool() {
-              return Ok(());
-            }
-
-            // a response with an HTTP error status is not a load failure
+            // a response with an HTTP error status is a page, not a failure
+            let mut status_code = 0i32;
             if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
-              let mut status_code = 0i32;
               args.HttpStatusCode(&mut status_code)?;
-              if status_code != 0 {
-                return Ok(());
-              }
+            }
+            if is_success.as_bool() || status_code != 0 {
+              on_page_load_handler(PageLoadEvent::Finished, Self::url_from_webview(&webview)?);
+              return Ok(());
             }
 
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
             args.WebErrorStatus(&mut status)?;
-            let Some(error) = load_error_from_web_error_status(status) else {
-              return Ok(());
-            };
-
-            let url = match uri {
-              Some(uri) => uri,
-              None => Self::url_from_webview(&webview)?,
-            };
-            load_failed_handler(LoadFailure { url, error });
+            if let Some(error) = load_error_from_web_error_status(status) {
+              let url = match uri {
+                Some(uri) => uri,
+                None => Self::url_from_webview(&webview)?,
+              };
+              on_page_load_handler(PageLoadEvent::Failed(error), url);
+            }
 
             Ok(())
           })),
