@@ -22,7 +22,7 @@ use super::{
   main_pipe::{MAIN_PIPE, MainPipe},
 };
 
-use crate::{PageLoadEvent, PermissionKind, PermissionResponse};
+use crate::{LoadError, PageLoadEvent, PermissionKind, PermissionResponse};
 
 #[macro_export]
 macro_rules! android_binding {
@@ -78,6 +78,13 @@ macro_rules! android_binding {
     android_fn!($domain, $package, Rust, onEval, [JString, jint, JString]);
     android_fn!($domain, $package, Rust, onPageLoading, [JString, JString]);
     android_fn!($domain, $package, Rust, onPageLoaded, [JString, JString]);
+    android_fn!(
+      $domain,
+      $package,
+      Rust,
+      onPageLoadFailed,
+      [JString, JString, jint]
+    );
     android_fn!($domain, $package, Rust, ipc, [JString, JString, JString]);
     android_fn!(
       $domain,
@@ -515,6 +522,48 @@ pub unsafe fn onPageLoaded(mut env: JNIEnv, _: JClass, webview_id: JString, url:
     }
   }
 }
+
+#[allow(non_snake_case)]
+pub unsafe fn onPageLoadFailed(
+  mut env: JNIEnv,
+  _: JClass,
+  webview_id: JString,
+  url: JString,
+  code: jint,
+) {
+  match (env.get_string(&url), env.get_string(&webview_id)) {
+    (Ok(url), Ok(webview_id)) => {
+      let url = url.to_string_lossy().to_string();
+      let webview_id = webview_id.to_string_lossy().to_string();
+      if let Some(on_load) = ON_LOAD_HANDLER.lock().unwrap().get(&webview_id) {
+        let error = load_error_from_android_error(code);
+        (on_load.handler)(PageLoadEvent::Failed(error), url)
+      }
+    }
+    (Err(_e), _) | (_, Err(_e)) => {
+      #[cfg(feature = "tracing")]
+      tracing::warn!("Failed to parse JString: {_e}")
+    }
+  }
+}
+
+/// Maps an Android `WebViewClient.ERROR_*` code to a [`LoadError`].
+fn load_error_from_android_error(code: jint) -> LoadError {
+  match code {
+    ANDROID_ERROR_HOST_LOOKUP => LoadError::HostNotFound,
+    ANDROID_ERROR_CONNECT | ANDROID_ERROR_IO => LoadError::ConnectionFailed,
+    ANDROID_ERROR_TIMEOUT => LoadError::Timeout,
+    ANDROID_ERROR_FAILED_SSL_HANDSHAKE => LoadError::Tls,
+    _ => LoadError::Other,
+  }
+}
+
+// WebViewClient.ERROR_*
+const ANDROID_ERROR_HOST_LOOKUP: jint = -2;
+const ANDROID_ERROR_CONNECT: jint = -6;
+const ANDROID_ERROR_IO: jint = -7;
+const ANDROID_ERROR_TIMEOUT: jint = -8;
+const ANDROID_ERROR_FAILED_SSL_HANDSHAKE: jint = -11;
 
 const ANDROID_PERMISSION_REQUEST_DEFAULT: jint = 0;
 const ANDROID_PERMISSION_REQUEST_ALLOW: jint = 1;
