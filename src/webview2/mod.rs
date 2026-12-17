@@ -34,9 +34,9 @@ use windows::{
 use self::drag_drop::DragDropController;
 use super::Theme;
 use crate::{
-  Error, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener, NewWindowResponse, PageLoadEvent,
-  PermissionKind, PermissionResponse, RGBA, Rect, RequestAsyncResponder, Result, WebViewAttributes,
-  custom_protocol_workaround, proxy::ProxyConfig,
+  Error, MemoryUsageLevel, NavigationKind, NavigationRequest, NewWindowFeatures, NewWindowOpener,
+  NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, RGBA, Rect,
+  RequestAsyncResponder, Result, WebViewAttributes, custom_protocol_workaround, proxy::ProxyConfig,
 };
 
 type EventRegistrationToken = i64;
@@ -798,7 +798,34 @@ impl InnerWebView {
               take_pwstr(uri)
             };
 
-            let allow = nav_callback(uri);
+            let mut user_initiated = BOOL::default();
+            args.IsUserInitiated(&mut user_initiated)?;
+            let mut redirect = BOOL::default();
+            args.IsRedirected(&mut redirect)?;
+
+            // `NavigationKind` needs `ICoreWebView2NavigationStartingEventArgs3`, and WebView2
+            // reports links and form submissions alike as `NEW_DOCUMENT`.
+            let mut navigation_kind = COREWEBVIEW2_NAVIGATION_KIND::default();
+            let kind = match args
+              .cast::<ICoreWebView2NavigationStartingEventArgs3>()
+              .and_then(|args| args.NavigationKind(&mut navigation_kind))
+            {
+              Ok(()) => match navigation_kind {
+                COREWEBVIEW2_NAVIGATION_KIND_RELOAD => NavigationKind::Reload,
+                COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD => NavigationKind::BackForward,
+                _ => NavigationKind::Other,
+              },
+              Err(_) => NavigationKind::Other,
+            };
+
+            // `NavigationStarting` only fires for the main frame.
+            let allow = nav_callback(NavigationRequest {
+              url: uri,
+              kind,
+              user_initiated: Some(user_initiated.as_bool()),
+              redirect: Some(redirect.as_bool()),
+              main_frame: Some(true),
+            });
             args.SetCancel(!allow)?;
 
             Ok(())

@@ -348,6 +348,7 @@ mod custom_protocol_workaround;
 mod error;
 #[cfg(any(target_os = "android", test))]
 mod inject_initialization_scripts;
+mod navigation;
 mod permissions;
 mod proxy;
 #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
@@ -408,6 +409,7 @@ pub use cookie;
 pub use dpi;
 pub use error::*;
 pub use http;
+pub use navigation::{NavigationKind, NavigationRequest};
 pub use permissions::{PermissionKind, PermissionResponse};
 pub use proxy::{ProxyConfig, ProxyEndpoint};
 pub use web_context::WebContext;
@@ -665,11 +667,11 @@ struct WebViewAttributes<'a> {
   /// - **Android / iOS:** Unsupported.
   pub drag_drop_handler: Option<Box<dyn Fn(DragDropEvent) -> bool>>,
 
-  /// A navigation handler to decide if incoming url is allowed to navigate.
+  /// A navigation handler to decide if an incoming navigation is allowed.
   ///
-  /// The closure take a `String` parameter as url and returns a `bool` to determine whether the navigation should happen.
+  /// The closure takes a [`NavigationRequest`] and returns a `bool` to determine whether the navigation should happen.
   /// `true` allows to navigate and `false` does not.
-  pub navigation_handler: Option<Box<dyn Fn(String) -> bool>>,
+  pub navigation_handler: Option<Box<dyn Fn(NavigationRequest) -> bool>>,
 
   /// A download started handler to manage incoming downloads.
   ///
@@ -1307,11 +1309,16 @@ impl<'a> WebViewBuilder<'a> {
     self
   }
 
-  /// Set a navigation handler to decide if incoming url is allowed to navigate.
+  /// Set a navigation handler to decide if an incoming navigation is allowed.
   ///
-  /// The closure take a `String` parameter as url and returns a `bool` to determine whether the navigation should happen.
+  /// The closure takes a [`NavigationRequest`] and returns a `bool` to determine whether the navigation should happen.
   /// `true` allows to navigate and `false` does not.
-  pub fn with_navigation_handler(mut self, callback: impl Fn(String) -> bool + 'static) -> Self {
+  ///
+  /// See [`NavigationRequest`] for what each platform reports.
+  pub fn with_navigation_handler(
+    mut self,
+    callback: impl Fn(NavigationRequest) -> bool + 'static,
+  ) -> Self {
     self.attrs.navigation_handler = Some(Box::new(callback));
     self
   }
