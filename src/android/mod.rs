@@ -42,6 +42,61 @@ pub struct Context<'a, 'b> {
   pub webview: &'a JObject<'b>,
 }
 
+/// Renderer priority reported by Android's `RenderProcessGoneDetail.rendererPriorityAtExit()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RendererPriority {
+  /// The renderer process has no importance beyond normal background processes (`WebView.RENDERER_PRIORITY_WAIVED`).
+  Waived,
+  /// The renderer process has the same importance as the host application (`WebView.RENDERER_PRIORITY_BOUND`).
+  Bound,
+  /// The renderer process is considered important to the host application (`WebView.RENDERER_PRIORITY_IMPORTANT`).
+  Important,
+  /// An unrecognized renderer priority value returned by Android.
+  Unknown(i32),
+}
+
+impl RendererPriority {
+  pub(crate) fn from_raw(value: i32) -> Self {
+    match value {
+      0 => Self::Waived,
+      1 => Self::Bound,
+      2 => Self::Important,
+      other => Self::Unknown(other),
+    }
+  }
+}
+
+/// Details about why an Android WebView render process terminated.
+///
+/// See Android's [RenderProcessGoneDetail](https://developer.android.com/reference/android/webkit/RenderProcessGoneDetail).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RenderProcessGoneDetail {
+  did_crash: bool,
+  renderer_priority_at_exit: RendererPriority,
+}
+
+impl RenderProcessGoneDetail {
+  pub(crate) fn new(did_crash: bool, renderer_priority_at_exit: RendererPriority) -> Self {
+    Self {
+      did_crash,
+      renderer_priority_at_exit,
+    }
+  }
+
+  /// Returns `true` if the render process crashed, or `false` if it was killed by the system (for example due to low memory or a WebView update).
+  pub fn did_crash(&self) -> bool {
+    self.did_crash
+  }
+
+  /// Returns the renderer priority that was set at the time the renderer exited.
+  pub fn renderer_priority_at_exit(&self) -> RendererPriority {
+    self.renderer_priority_at_exit
+  }
+}
+
+pub(crate) type RenderProcessGoneHandler = Box<dyn Fn(RenderProcessGoneDetail) + Send + 'static>;
+
 type WebviewId = String;
 type CustomProtocolHosts = Vec<String>;
 
@@ -79,6 +134,7 @@ define_static_handlers! {
 define_static_handlers! {
   WebviewId, ASSET_LOADER_DOMAIN = String;
   WebviewId, CUSTOM_PROTOCOL_HOSTS = CustomProtocolHosts;
+  WebviewId, RENDER_PROCESS_GONE_HANDLER = RenderProcessGoneHandler;
   ActivityId, WEBVIEW_ATTRIBUTES = CreateWebViewAttributes;
 }
 
@@ -89,8 +145,7 @@ type EvalCallback = Box<dyn Fn(String) + Send + 'static>;
 static EVAL_ID_GENERATOR: Counter = Counter::new();
 static EVAL_CALLBACKS: OnceLock<Mutex<HashMap<i32, EvalCallback>>> = OnceLock::new();
 
-pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
-  WEBVIEW_ATTRIBUTES.lock().unwrap().remove(&activity_id);
+pub(crate) fn destroy_webview_handlers(webview_id: &WebviewId) {
   IPC.lock().unwrap().remove(webview_id);
   REQUEST_HANDLER.lock().unwrap().remove(webview_id);
   TITLE_CHANGE_HANDLER.lock().unwrap().remove(webview_id);
@@ -99,6 +154,28 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
   PERMISSION_HANDLER.lock().unwrap().remove(webview_id);
   ASSET_LOADER_DOMAIN.lock().unwrap().remove(webview_id);
   CUSTOM_PROTOCOL_HOSTS.lock().unwrap().remove(webview_id);
+  RENDER_PROCESS_GONE_HANDLER
+    .lock()
+    .unwrap()
+    .remove(webview_id);
+}
+
+pub(crate) fn remove_webview_attributes_if_id_matches(
+  activity_id: ActivityId,
+  webview_id: &WebviewId,
+) {
+  let mut webview_attributes = WEBVIEW_ATTRIBUTES.lock().unwrap();
+  if webview_attributes
+    .get(&activity_id)
+    .is_some_and(|attrs| &attrs.id == webview_id)
+  {
+    webview_attributes.remove(&activity_id);
+  }
+}
+
+pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
+  WEBVIEW_ATTRIBUTES.lock().unwrap().remove(&activity_id);
+  destroy_webview_handlers(webview_id);
 }
 
 /// Sets up the necessary logic for wry to be able to create the webviews later.
@@ -200,6 +277,7 @@ impl InnerWebView {
       asset_loader_domain,
       https_scheme,
       custom_protocol_hosts: mapped_hosts,
+      on_render_process_gone_handler,
     } = pl_attrs;
 
     if asset_loader_domain.is_some() && !mapped_hosts.is_empty() {
@@ -340,6 +418,13 @@ impl InnerWebView {
         .lock()
         .unwrap()
         .insert(id.clone(), UnsafePermissionHandler::new(permission_handler));
+    }
+
+    if let Some(handler) = on_render_process_gone_handler {
+      RENDER_PROCESS_GONE_HANDLER
+        .lock()
+        .unwrap()
+        .insert(id.clone(), handler);
     }
 
     let attributes = CreateWebViewAttributes {
@@ -577,4 +662,32 @@ where
     first_activity_id().unwrap_or_default(),
     WebViewMessage::Jni(Box::new(func)),
   );
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn renderer_priority_from_raw_maps_known_and_unknown_values() {
+    assert_eq!(RendererPriority::from_raw(0), RendererPriority::Waived);
+    assert_eq!(RendererPriority::from_raw(1), RendererPriority::Bound);
+    assert_eq!(RendererPriority::from_raw(2), RendererPriority::Important);
+    assert_eq!(RendererPriority::from_raw(-1), RendererPriority::Unknown(-1));
+    assert_eq!(RendererPriority::from_raw(99), RendererPriority::Unknown(99));
+  }
+
+  #[test]
+  fn render_process_gone_detail_accessors() {
+    let detail = RenderProcessGoneDetail::new(true, RendererPriority::Important);
+    assert!(detail.did_crash());
+    assert_eq!(
+      detail.renderer_priority_at_exit(),
+      RendererPriority::Important
+    );
+
+    let killed = RenderProcessGoneDetail::new(false, RendererPriority::Waived);
+    assert!(!killed.did_crash());
+    assert_eq!(killed.renderer_priority_at_exit(), RendererPriority::Waived);
+  }
 }

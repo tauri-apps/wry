@@ -18,8 +18,10 @@ use std::os::fd::{AsFd, AsRawFd};
 
 use super::{
   ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, IPC, ON_LOAD_HANDLER,
-  PERMISSION_HANDLER, REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE,
-  main_pipe::{MAIN_PIPE, MainPipe},
+  PERMISSION_HANDLER, RENDER_PROCESS_GONE_HANDLER, REQUEST_HANDLER, RenderProcessGoneDetail,
+  RendererPriority, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE, destroy_webview_handlers,
+  main_pipe::{MAIN_PIPE, MainPipe, clear_webview_if_same},
+  remove_webview_attributes_if_id_matches,
 };
 
 use crate::{PageLoadEvent, PermissionKind, PermissionResponse};
@@ -41,6 +43,13 @@ macro_rules! android_binding {
       Rust,
       onWebviewDestroy,
       [JObject, JString]
+    );
+    android_fn!(
+      $domain,
+      $package,
+      Rust,
+      onRenderProcessGone,
+      [JObject, JObject, JString, jboolean, jint]
     );
 
     android_fn!(
@@ -324,6 +333,49 @@ pub unsafe fn onWebviewDestroy(mut env: JNIEnv, _: JClass, activity: JObject, we
       is_changing_configurations,
     },
   );
+}
+
+#[allow(non_snake_case)]
+pub unsafe fn onRenderProcessGone(
+  mut env: JNIEnv,
+  _: JClass,
+  activity: JObject,
+  webview: JObject,
+  webview_id: JString,
+  did_crash: jboolean,
+  renderer_priority_at_exit: jint,
+) {
+  let webview_id = match env.get_string(&webview_id) {
+    Ok(id) => id.to_string_lossy().to_string(),
+    Err(_e) => {
+      #[cfg(feature = "tracing")]
+      tracing::warn!("Failed to parse JString: {_e}");
+      return;
+    }
+  };
+
+  if !activity.is_null() {
+    if let Ok(activity_id) = env
+      .call_method(&activity, "getId", "()I", &[])
+      .and_then(|v| v.i())
+    {
+      clear_webview_if_same(&mut env, activity_id, &webview);
+      remove_webview_attributes_if_id_matches(activity_id, &webview_id);
+    }
+  }
+
+  let handler = RENDER_PROCESS_GONE_HANDLER
+    .lock()
+    .unwrap()
+    .remove(&webview_id);
+  destroy_webview_handlers(&webview_id);
+
+  if let Some(handler) = handler {
+    handler(RenderProcessGoneDetail::new(
+      did_crash != 0,
+      RendererPriority::from_raw(renderer_priority_at_exit),
+    ));
+  }
 }
 
 #[allow(non_snake_case)]

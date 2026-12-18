@@ -364,7 +364,7 @@ pub mod prelude {
   pub use tao_macros::{android_fn, generate_package_name};
 }
 #[cfg(target_os = "android")]
-pub use android::JniHandle;
+pub use android::{JniHandle, RenderProcessGoneDetail, RendererPriority};
 #[cfg(target_os = "android")]
 use android::*;
 
@@ -1949,6 +1949,7 @@ pub(crate) struct PlatformSpecificWebViewAttributes {
   asset_loader_domain: Option<String>,
   https_scheme: bool,
   custom_protocol_hosts: Vec<(String, String)>,
+  on_render_process_gone_handler: Option<RenderProcessGoneHandler>,
 }
 
 #[cfg(target_os = "android")]
@@ -1998,6 +1999,17 @@ pub trait WebViewBuilderExtAndroid {
   /// error status such as `404` (error pages with a body are rendered too), optionally with
   /// `Content-Security-Policy: sandbox`.
   fn with_custom_protocol_host(self, protocol: String, host: String) -> Self;
+
+  /// Set a handler closure to respond to WebView render process termination (API 26+).
+  ///
+  /// The dead `WebView` is detached and destroyed before the handler is called,
+  /// and `onRenderProcessGone` returns `true` so Android does not kill the host application process.
+  ///
+  /// See Android's [WebViewClient.onRenderProcessGone](https://developer.android.com/reference/android/webkit/WebViewClient#onRenderProcessGone(android.webkit.WebView,%20android.webkit.RenderProcessGoneDetail)).
+  fn with_on_render_process_gone_handler(
+    self,
+    handler: impl Fn(RenderProcessGoneDetail) + Send + 'static,
+  ) -> Self;
 }
 
 #[cfg(target_os = "android")]
@@ -2039,6 +2051,14 @@ impl WebViewBuilderExtAndroid for WebViewBuilder<'_> {
       .platform_specific
       .custom_protocol_hosts
       .push((protocol, host));
+    self
+  }
+
+  fn with_on_render_process_gone_handler(
+    mut self,
+    handler: impl Fn(RenderProcessGoneDetail) + Send + 'static,
+  ) -> Self {
+    self.platform_specific.on_render_process_gone_handler = Some(Box::new(handler));
     self
   }
 }
