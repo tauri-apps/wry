@@ -354,14 +354,13 @@ pub unsafe fn onRenderProcessGone(
     }
   };
 
-  if !activity.is_null() {
-    if let Ok(activity_id) = env
+  if !activity.is_null()
+    && let Ok(activity_id) = env
       .call_method(&activity, "getId", "()I", &[])
       .and_then(|v| v.i())
-    {
-      clear_webview_if_same(&mut env, activity_id, &webview);
-      remove_webview_attributes_if_id_matches(activity_id, &webview_id);
-    }
+  {
+    clear_webview_if_same(&mut env, activity_id, &webview);
+    remove_webview_attributes_if_id_matches(activity_id, &webview_id);
   }
 
   let handler = RENDER_PROCESS_GONE_HANDLER

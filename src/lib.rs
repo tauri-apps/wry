@@ -364,9 +364,9 @@ pub mod prelude {
   pub use tao_macros::{android_fn, generate_package_name};
 }
 #[cfg(target_os = "android")]
-pub use android::{JniHandle, RenderProcessGoneDetail, RendererPriority};
-#[cfg(target_os = "android")]
 use android::*;
+#[cfg(target_os = "android")]
+pub use android::{JniHandle, RenderProcessGoneDetail, RendererPriority};
 
 #[cfg(gtk)]
 pub(crate) mod webkitgtk;

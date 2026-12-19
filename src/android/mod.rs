@@ -673,8 +673,14 @@ mod tests {
     assert_eq!(RendererPriority::from_raw(0), RendererPriority::Waived);
     assert_eq!(RendererPriority::from_raw(1), RendererPriority::Bound);
     assert_eq!(RendererPriority::from_raw(2), RendererPriority::Important);
-    assert_eq!(RendererPriority::from_raw(-1), RendererPriority::Unknown(-1));
-    assert_eq!(RendererPriority::from_raw(99), RendererPriority::Unknown(99));
+    assert_eq!(
+      RendererPriority::from_raw(-1),
+      RendererPriority::Unknown(-1)
+    );
+    assert_eq!(
+      RendererPriority::from_raw(99),
+      RendererPriority::Unknown(99)
+    );
   }
 
   #[test]

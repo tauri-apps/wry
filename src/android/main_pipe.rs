@@ -115,15 +115,15 @@ pub fn get_webview(activity_id: ActivityId) -> Option<GlobalRef> {
 
 pub fn clear_webview_if_same(env: &mut JNIEnv, activity_id: ActivityId, webview: &JObject) -> bool {
   let mut activity_proxy = ACTIVITY_PROXY.lock().unwrap();
-  if let Some(proxy) = activity_proxy.get_mut(&activity_id) {
-    if proxy
-      .webview
-      .as_ref()
-      .is_some_and(|existing| env.is_same_object(existing.as_obj(), webview).unwrap_or(false))
-    {
-      proxy.webview = None;
-      return true;
-    }
+  if let Some(proxy) = activity_proxy.get_mut(&activity_id)
+    && proxy.webview.as_ref().is_some_and(|existing| {
+      env
+        .is_same_object(existing.as_obj(), webview)
+        .unwrap_or(false)
+    })
+  {
+    proxy.webview = None;
+    return true;
   }
   false
 }
