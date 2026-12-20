@@ -28,6 +28,14 @@ pub(crate) fn navigation_download_action(
   }
 }
 
+// `originalRequest`, `URL` and `absoluteString` can all be nil.
+unsafe fn download_url(download: &WKDownload) -> Option<String> {
+  unsafe {
+    let url = download.originalRequest()?.URL()?.absoluteString()?;
+    Some(url.to_string())
+  }
+}
+
 // Download response handler
 pub(crate) fn navigation_download_response(
   this: &WryNavigationDelegate,
@@ -51,8 +59,10 @@ pub(crate) fn download_policy(
   completion_handler: &block2::Block<dyn Fn(*const NSURL)>,
 ) {
   unsafe {
-    let request = download.originalRequest().unwrap();
-    let url = request.URL().unwrap().absoluteString().unwrap();
+    let Some(url) = download_url(download) else {
+      (*completion_handler).call((null_mut(),));
+      return;
+    };
     let suggested_filename = suggested_filename.to_string();
     let mut download_destination =
       dirs::download_dir().unwrap_or_else(|| current_dir().unwrap_or_default());
@@ -74,7 +84,7 @@ pub(crate) fn download_policy(
     let started_fn = &this.ivars().started;
     if let Some(started_fn) = started_fn {
       let mut started_fn = started_fn.borrow_mut();
-      match started_fn(url.to_string(), &mut download_destination) {
+      match started_fn(url, &mut download_destination) {
         true => {
           let path = NSString::from_str(&download_destination.display().to_string());
           let ns_url = NSURL::fileURLWithPath_isDirectory(&path, false);
@@ -92,10 +102,9 @@ pub(crate) fn download_policy(
 
 pub(crate) fn download_did_finish(this: &WryDownloadDelegate, download: &WKDownload) {
   unsafe {
-    let original_request = download.originalRequest().unwrap();
-    let url = original_request.URL().unwrap().absoluteString().unwrap();
+    let url = download_url(download).unwrap_or_default();
     if let Some(completed_fn) = this.ivars().completed.clone() {
-      completed_fn(url.to_string(), None, true);
+      completed_fn(url, None, true);
     }
   }
 }
@@ -113,10 +122,9 @@ pub(crate) fn download_did_fail(
       eprintln!("Download failed with error: {description}");
     }
 
-    let original_request = download.originalRequest().unwrap();
-    let url = original_request.URL().unwrap().absoluteString().unwrap();
+    let url = download_url(download).unwrap_or_default();
     if let Some(completed_fn) = this.ivars().completed.clone() {
-      completed_fn(url.to_string(), None, false);
+      completed_fn(url, None, false);
     }
   }
 }
