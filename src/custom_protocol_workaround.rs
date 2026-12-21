@@ -13,30 +13,58 @@
 
 use http::{Uri, uri::Scheme};
 
-/// If the URI is a work around URI for this protocol which starts with `{http_or_https}://{protocol}.`
+/// If the URI is exactly an HTTP(S) workaround URI for this protocol.
 pub fn is_work_around_uri(uri: &str, http_or_https: &str, protocol: &str) -> bool {
-  uri
-    .strip_prefix(http_or_https)
-    .and_then(|rest| rest.strip_prefix("://"))
-    .and_then(|rest| rest.strip_prefix(protocol))
-    .and_then(|rest| rest.strip_prefix("."))
-    .is_some()
+  let Ok(uri) = uri.parse::<Uri>() else {
+    return false;
+  };
+  let Ok(scheme) = Scheme::try_from(http_or_https) else {
+    return false;
+  };
+  if uri.scheme() != Some(&scheme) {
+    return false;
+  }
+
+  let Some(authority) = uri.authority() else {
+    return false;
+  };
+  let expected = format!("{protocol}.localhost");
+  authority.as_str().eq_ignore_ascii_case(&expected)
 }
 
 /// Converting `{protocol}://localhost/abc` to `{http_or_https}://{protocol}.localhost/abc`
 pub fn apply_uri_work_around(uri: &str, http_or_https: &str, protocol: &str) -> String {
-  uri.replace(
-    &original_uri_prefix(protocol),
-    &work_around_uri_prefix(http_or_https, protocol),
-  )
+  let Ok(parsed) = uri.parse::<Uri>() else {
+    return uri.to_string();
+  };
+  let Ok(parsed_scheme) = Scheme::try_from(protocol) else {
+    return uri.to_string();
+  };
+  let Some(authority) = parsed.authority() else {
+    return uri.to_string();
+  };
+  if parsed.scheme() != Some(&parsed_scheme)
+    || !authority.as_str().eq_ignore_ascii_case("localhost")
+  {
+    return uri.to_string();
+  }
+
+  canonical_uri(&parsed, http_or_https, &format!("{protocol}.localhost"))
+    .map(|uri| uri.to_string())
+    .unwrap_or_else(|| uri.to_string())
 }
 
 /// Converting `{http_or_https}://{protocol}.localhost/abc` back to `{protocol}://localhost/abc`
 pub fn revert_uri_work_around(uri: &str, http_or_https: &str, protocol: &str) -> String {
-  uri.replace(
-    &work_around_uri_prefix(http_or_https, protocol),
-    &original_uri_prefix(protocol),
-  )
+  if !is_work_around_uri(uri, http_or_https, protocol) {
+    return uri.to_string();
+  }
+  let Ok(parsed) = uri.parse::<Uri>() else {
+    return uri.to_string();
+  };
+  canonical_uri(&parsed, protocol, "localhost")
+    .map(|uri| uri.to_string())
+    .unwrap_or_else(|| uri.to_string())
 }
 
 pub fn original_uri_prefix(protocol: &str) -> String {
@@ -67,18 +95,18 @@ pub fn match_mapped_host<'a>(
     return None;
   }
 
-  Some((protocol, canonical_uri(protocol, uri)?))
+  Some((protocol, canonical_uri(uri, protocol, "localhost")?))
 }
 
-fn canonical_uri(protocol: &str, uri: &Uri) -> Option<Uri> {
+fn canonical_uri(uri: &Uri, scheme: &str, authority: &str) -> Option<Uri> {
   let path = uri.path();
   let path_and_query = match uri.query() {
     Some(query) => format!("{path}?{query}"),
     None => path.to_string(),
   };
   Uri::builder()
-    .scheme(protocol)
-    .authority("localhost")
+    .scheme(scheme)
+    .authority(authority)
     .path_and_query(path_and_query)
     .build()
     .ok()
@@ -173,6 +201,51 @@ mod tests {
     let uri = "http://wry.localhost/path/to/page";
     assert!(is_work_around_uri(uri, scheme, "wry"));
     assert!(!is_work_around_uri(uri, scheme, "asset"));
+    assert!(!is_work_around_uri(
+      "https://wry.attacker.example/path",
+      scheme,
+      "wry"
+    ));
+    assert!(!is_work_around_uri(
+      "https://wry.localhost.attacker.example/path",
+      "https",
+      "wry"
+    ));
+  }
+
+  #[test]
+  fn blocks_invalid_workaround_authorities() {
+    for uri in [
+      "http://wry.localhost.evil.example/",
+      "http://wry.localhost:8080/",
+      "http://wry.localhost:80/",
+      "http://user@wry.localhost/",
+      "http://wry.localhost./",
+      "https://wry.localhost/",
+      "ftp://wry.localhost/",
+    ] {
+      assert!(!is_work_around_uri(uri, "http", "wry"), "{uri}");
+    }
+  }
+
+  #[test]
+  fn applies_and_reverts_only_workaround_boundaries() {
+    assert_eq!(
+      apply_uri_work_around("wry://localhost/a?wry://localhost/", "http", "wry"),
+      "http://wry.localhost/a?wry://localhost/"
+    );
+    assert_eq!(
+      revert_uri_work_around("http://wry.localhost/a?wry://localhost/", "http", "wry"),
+      "wry://localhost/a?wry://localhost/"
+    );
+    assert_eq!(
+      apply_uri_work_around("wry://localhost.evil/a", "http", "wry"),
+      "wry://localhost.evil/a"
+    );
+    assert_eq!(
+      revert_uri_work_around("http://wry.localhost.attacker.example/a", "http", "wry"),
+      "http://wry.localhost.attacker.example/a"
+    );
   }
 
   fn mapping(protocol: &str, host: &str) -> (String, String) {
