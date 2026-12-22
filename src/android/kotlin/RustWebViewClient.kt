@@ -4,6 +4,7 @@
 
 package {{package}}
 
+import android.annotation.TargetApi
 import android.net.Uri
 import android.webkit.*
 import android.content.Context
@@ -11,6 +12,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import androidx.webkit.ServiceWorkerClientCompat
 import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewAssetLoader
@@ -154,6 +156,26 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
         } else {
             super.onReceivedError(view, request, error)
         }
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    override fun onRenderProcessGone(
+        view: WebView,
+        detail: RenderProcessGoneDetail
+    ): Boolean {
+        val rustWebView = view as? RustWebView ?: return false
+        val activity = view.context as? WryActivity
+        activity?.clearWebView(rustWebView)
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+        Rust.onRenderProcessGone(
+            activity,
+            rustWebView,
+            rustWebView.id,
+            detail.didCrash(),
+            detail.rendererPriorityAtExit()
+        )
+        return true
     }
 
     // shouldInterceptRequest calls run in parallel, so only the newest main-frame request may set servedMainFrameUrl:

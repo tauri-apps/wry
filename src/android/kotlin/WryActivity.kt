@@ -33,7 +33,8 @@ object WryLifecycleObserver : DefaultLifecycleObserver {
 }
 
 abstract class WryActivity : AppCompatActivity() {
-    private lateinit var mWebView: RustWebView
+    private var mWebView: RustWebView? = null
+    private var backPressedCallback: OnBackPressedCallback? = null
     private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var activityLauncher: ActivityResultLauncher<Intent>
     private var permissionListener: ((Boolean?) -> Unit)? = null
@@ -60,24 +61,30 @@ abstract class WryActivity : AppCompatActivity() {
     fun setWebView(webView: RustWebView) {
         mWebView = webView
 
-        if (handleBackNavigation) {
+        if (handleBackNavigation && backPressedCallback == null) {
             val callback = object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (this@WryActivity::mWebView.isInitialized) {
-                        if (this@WryActivity.mWebView.canGoBack()) {
-                            this@WryActivity.mWebView.goBack()
-                        } else {
-                            this.isEnabled = false
-                            this@WryActivity.onBackPressed()
-                            this.isEnabled = true
-                        }
+                    val currentWebView = this@WryActivity.mWebView
+                    if (currentWebView != null && currentWebView.canGoBack()) {
+                        currentWebView.goBack()
+                    } else {
+                        this.isEnabled = false
+                        this@WryActivity.onBackPressed()
+                        this.isEnabled = true
                     }
                 }
             }
+            backPressedCallback = callback
             onBackPressedDispatcher.addCallback(this, callback)
         }
 
         onWebViewCreate(webView)
+    }
+
+    internal fun clearWebView(webView: RustWebView) {
+        if (mWebView === webView) {
+            mWebView = null
+        }
     }
 
     val version: String
@@ -153,17 +160,13 @@ abstract class WryActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         Rust.onPause(this)
-        if (::mWebView.isInitialized) {
-            mWebView.onPause()
-        }
+        mWebView?.onPause()
     }
 
     override fun onResume() {
         super.onResume()
         Rust.onResume(this)
-        if (::mWebView.isInitialized) {
-            mWebView.onResume()
-        }
+        mWebView?.onResume()
     }
 
     override fun onStop() {
@@ -174,7 +177,7 @@ abstract class WryActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         Rust.onDestroy(this)
-        Rust.onWebviewDestroy(this, if (::mWebView.isInitialized) { mWebView.id } else { "" })
+        Rust.onWebviewDestroy(this, mWebView?.id ?: "")
     }
 
     override fun onLowMemory() {
