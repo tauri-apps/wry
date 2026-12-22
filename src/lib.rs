@@ -2662,7 +2662,6 @@ pub enum Theme {
 pub type RGBA = (u8, u8, u8, u8);
 
 /// Type of page loading event
-#[non_exhaustive]
 pub enum PageLoadEvent {
   /// Indicates that the content of the page has started loading
   Started,
