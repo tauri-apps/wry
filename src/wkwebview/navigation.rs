@@ -2,7 +2,7 @@ use objc2::DeclaredClass;
 use objc2_foundation::{NSHTTPURLResponse, NSObjectProtocol, NSString, NSURLResponse, ns_string};
 use objc2_web_kit::{
   WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationResponse,
-  WKNavigationResponsePolicy,
+  WKNavigationResponsePolicy, WKNavigationType,
 };
 
 #[cfg(target_os = "ios")]
@@ -10,7 +10,7 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 #[cfg(target_os = "macos")]
 use objc2_web_kit::WKWebView;
 
-use crate::PageLoadEvent;
+use crate::{NavigationKind, NavigationRequest, PageLoadEvent};
 
 use super::class::wry_navigation_delegate::WryNavigationDelegate;
 
@@ -92,8 +92,29 @@ pub(crate) fn navigation_policy(
         (*handler).call((WKNavigationActionPolicy::Cancel,));
       }
     } else {
-      let function = &this.ivars().navigation_policy_function;
-      match function(url.to_string()) {
+      let allow = this
+        .ivars()
+        .navigation_policy_function
+        .as_ref()
+        .is_none_or(|function| {
+          let kind = match action.navigationType() {
+            WKNavigationType::LinkActivated => NavigationKind::Link,
+            WKNavigationType::FormSubmitted => NavigationKind::FormSubmit,
+            WKNavigationType::FormResubmitted => NavigationKind::FormResubmit,
+            WKNavigationType::BackForward => NavigationKind::BackForward,
+            WKNavigationType::Reload => NavigationKind::Reload,
+            _ => NavigationKind::Other,
+          };
+          function(NavigationRequest {
+            url: url.to_string(),
+            kind,
+            user_initiated: None,
+            redirect: None,
+            // `targetFrame` is nil for a navigation that opens a new window.
+            main_frame: action.targetFrame().map(|frame| frame.isMainFrame()),
+          })
+        });
+      match allow {
         true => (*handler).call((WKNavigationActionPolicy::Allow,)),
         false => (*handler).call((WKNavigationActionPolicy::Cancel,)),
       };
