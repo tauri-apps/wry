@@ -17,7 +17,7 @@ fn is_authority_boundary(rest: &str) -> bool {
   matches!(rest.as_bytes().first(), None | Some(b'/' | b'?' | b'#'))
 }
 
-fn workaround_filter<'a>(uri: &'a str, http_or_https: &str, protocol: &str) -> Option<&'a str> {
+fn workaround_tail<'a>(uri: &'a str, http_or_https: &str, protocol: &str) -> Option<&'a str> {
   uri
     .strip_prefix(http_or_https)
     .and_then(|rest| rest.strip_prefix("://"))
@@ -28,7 +28,7 @@ fn workaround_filter<'a>(uri: &'a str, http_or_https: &str, protocol: &str) -> O
 
 /// If the URI is an HTTP(S) workaround URI for this protocol.
 pub fn is_work_around_uri(uri: &str, http_or_https: &str, protocol: &str) -> bool {
-  workaround_filter(uri, http_or_https, protocol).is_some()
+  workaround_tail(uri, http_or_https, protocol).is_some()
 }
 
 /// Converting `{protocol}://localhost/abc` to `{http_or_https}://{protocol}.localhost/abc`
@@ -45,7 +45,7 @@ pub fn apply_uri_work_around(uri: &str, http_or_https: &str, protocol: &str) -> 
 
 /// Converting `{http_or_https}://{protocol}.localhost/abc` back to `{protocol}://localhost/abc`
 pub fn revert_uri_work_around(uri: &str, http_or_https: &str, protocol: &str) -> String {
-  workaround_filter(uri, http_or_https, protocol).map_or_else(
+  workaround_tail(uri, http_or_https, protocol).map_or_else(
     || uri.to_string(),
     |rest| [protocol, "://localhost", rest].concat(),
   )
