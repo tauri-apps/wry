@@ -13,38 +13,48 @@
 
 use http::{Uri, uri::Scheme};
 
-/// If the URI is a work around URI for this protocol which starts with `{http_or_https}://{protocol}.`
-pub fn is_work_around_uri(uri: &str, http_or_https: &str, protocol: &str) -> bool {
+fn is_authority_boundary(rest: &str) -> bool {
+  matches!(rest.as_bytes().first(), None | Some(b'/' | b'?' | b'#'))
+}
+
+fn workaround_filter<'a>(uri: &'a str, http_or_https: &str, protocol: &str) -> Option<&'a str> {
   uri
     .strip_prefix(http_or_https)
     .and_then(|rest| rest.strip_prefix("://"))
     .and_then(|rest| rest.strip_prefix(protocol))
-    .and_then(|rest| rest.strip_prefix("."))
-    .is_some()
+    .and_then(|rest| rest.strip_prefix(".localhost"))
+    .filter(|rest| is_authority_boundary(rest))
+}
+
+/// If the URI is an HTTP(S) workaround URI for this protocol.
+pub fn is_work_around_uri(uri: &str, http_or_https: &str, protocol: &str) -> bool {
+  workaround_filter(uri, http_or_https, protocol).is_some()
 }
 
 /// Converting `{protocol}://localhost/abc` to `{http_or_https}://{protocol}.localhost/abc`
 pub fn apply_uri_work_around(uri: &str, http_or_https: &str, protocol: &str) -> String {
-  uri.replace(
-    &original_uri_prefix(protocol),
-    &work_around_uri_prefix(http_or_https, protocol),
-  )
+  uri
+    .strip_prefix(protocol)
+    .and_then(|rest| rest.strip_prefix("://localhost"))
+    .filter(|rest| is_authority_boundary(rest))
+    .map_or_else(
+      || uri.to_string(),
+      |rest| [http_or_https, "://", protocol, ".localhost", rest].concat(),
+    )
 }
 
 /// Converting `{http_or_https}://{protocol}.localhost/abc` back to `{protocol}://localhost/abc`
 pub fn revert_uri_work_around(uri: &str, http_or_https: &str, protocol: &str) -> String {
-  uri.replace(
-    &work_around_uri_prefix(http_or_https, protocol),
-    &original_uri_prefix(protocol),
+  workaround_filter(uri, http_or_https, protocol).map_or_else(
+    || uri.to_string(),
+    |rest| [protocol, "://localhost", rest].concat(),
   )
 }
 
-pub fn original_uri_prefix(protocol: &str) -> String {
-  format!("{protocol}://")
-}
-
+// Used for WebView2's request filter only.
+#[cfg(target_os = "windows")]
 pub fn work_around_uri_prefix(http_or_https: &str, protocol: &str) -> String {
-  format!("{http_or_https}://{protocol}.")
+  format!("{http_or_https}://{protocol}.localhost")
 }
 
 /// Routes `uri` against validated `(protocol, host)` mappings, returning the protocol that serves it
@@ -173,6 +183,50 @@ mod tests {
     let uri = "http://wry.localhost/path/to/page";
     assert!(is_work_around_uri(uri, scheme, "wry"));
     assert!(!is_work_around_uri(uri, scheme, "asset"));
+    let matches = |uri| is_work_around_uri(uri, scheme, "wry");
+    assert!(matches("http://wry.localhost"));
+    assert!(matches("http://wry.localhost?x=1"));
+    assert!(matches("http://wry.localhost#fragment"));
+    assert!(!matches("http://wry.example.com/"));
+    assert!(!matches("http://wry.localhost.example.com/"));
+    assert!(!matches("http://wry.localhost:8080/"));
+    assert!(!matches("http://wry.localhost:80/"));
+    assert!(!matches("http://user@wry.localhost/"));
+    assert!(!matches("http://wry.localhost@evil.example/"));
+    assert!(!matches("http://wry.localhost./"));
+    assert!(!matches("http://wry.localhost%2eevil.example/"));
+    assert!(!matches("https://wry.localhost/"));
+    assert!(!matches("HTTP://WRY.LOCALHOST/"));
+  }
+
+  #[test]
+  fn rewrites_only_the_url_origin() {
+    let original = "wry://localhost/path?next=wry://localhost/#fragment";
+    let workaround = "http://wry.localhost/path?next=wry://localhost/#fragment";
+    assert_eq!(apply_uri_work_around(original, "http", "wry"), workaround);
+    assert_eq!(revert_uri_work_around(workaround, "http", "wry"), original);
+    assert_eq!(
+      revert_uri_work_around(
+        "http://wry.localhost/path?next=http://wry.localhost/",
+        "http",
+        "wry"
+      ),
+      "wry://localhost/path?next=http://wry.localhost/"
+    );
+    let assert_round_trip = |original, workaround| {
+      assert_eq!(apply_uri_work_around(original, "http", "wry"), workaround);
+      assert_eq!(revert_uri_work_around(workaround, "http", "wry"), original);
+    };
+    assert_round_trip("wry://localhost", "http://wry.localhost");
+    assert_round_trip("wry://localhost/", "http://wry.localhost/");
+    assert_round_trip("wry://localhost?x=1", "http://wry.localhost?x=1");
+    assert_round_trip("wry://localhost#fragment", "http://wry.localhost#fragment");
+    let uri = "wry://localhost.evil/path";
+    assert_eq!(apply_uri_work_around(uri, "http", "wry"), uri);
+    let uri = "wry://localhost:8080/path";
+    assert_eq!(apply_uri_work_around(uri, "http", "wry"), uri);
+    let uri = "http://wry.localhost.evil/path";
+    assert_eq!(revert_uri_work_around(uri, "http", "wry"), uri);
   }
 
   fn mapping(protocol: &str, host: &str) -> (String, String) {
