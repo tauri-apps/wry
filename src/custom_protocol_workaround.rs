@@ -26,7 +26,7 @@ fn workaround_tail<'a>(uri: &'a str, http_or_https: &str, protocol: &str) -> Opt
     .filter(|rest| is_authority_boundary(rest))
 }
 
-/// If the URI is an HTTP(S) workaround URI for this protocol.
+/// If the URI is a work around URI for this protocol which starts with `{http_or_https}://{protocol}.`
 pub fn is_work_around_uri(uri: &str, http_or_https: &str, protocol: &str) -> bool {
   workaround_tail(uri, http_or_https, protocol).is_some()
 }
