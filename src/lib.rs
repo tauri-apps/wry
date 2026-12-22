@@ -707,8 +707,17 @@ struct WebViewAttributes<'a> {
 
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
-  /// macOS doesn't provide such method and is always enabled by default. But your app will still need to add menu
-  /// item accelerators to use the clipboard shortcuts.
+  /// ## Platform-specific
+  ///
+  /// - **Linux**: The page can copy, cut and paste with `document.execCommand()` without a user
+  ///   gesture, and read the clipboard with `navigator.clipboard` in response to one. By default, it
+  ///   can only copy and cut, and only in response to a user gesture.
+  /// - **Windows**: The page can read the clipboard with `navigator.clipboard.read()` and
+  ///   `navigator.clipboard.readText()` without WebView2's permission prompt. `document.execCommand()`
+  ///   isn't affected.
+  /// - **macOS**: Has no effect. The page always needs a user gesture to access the clipboard, and
+  ///   the user may have to confirm a paste. To use the clipboard shortcuts, you still need to add
+  ///   menu item accelerators.
   pub clipboard: bool,
 
   /// Enable web inspector which is usually called browser devtools.
@@ -1395,8 +1404,18 @@ impl<'a> WebViewBuilder<'a> {
 
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
-  /// macOS doesn't provide such method and is always enabled by default. But your app will still need to add menu
-  /// item accelerators to use the clipboard shortcuts.
+  /// ## Platform-specific
+  ///
+  /// - **Linux**: The page can copy, cut and paste with `document.execCommand()` without a user
+  ///   gesture, and read the clipboard with `navigator.clipboard` in response to one. By default, it
+  ///   can only copy and cut, and only in response to a user gesture.
+  /// - **Windows**: The page can read the clipboard with `navigator.clipboard.read()` and
+  ///   `navigator.clipboard.readText()` without WebView2's permission prompt. `document.execCommand()`
+  ///   isn't affected. To decide in code instead, answer
+  ///   [`PermissionKind::ClipboardRead`] in [`Self::with_permission_handler`].
+  /// - **macOS**: Has no effect. The page always needs a user gesture to access the clipboard, and
+  ///   the user may have to confirm a paste. To use the clipboard shortcuts, you still need to add
+  ///   menu item accelerators.
   pub fn with_clipboard(mut self, clipboard: bool) -> Self {
     self.attrs.clipboard = clipboard;
     self
