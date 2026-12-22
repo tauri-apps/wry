@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.58.3]
+
+- [`53c99f5`](https://github.com/tauri-apps/wry/commit/53c99f5dfa3ba5227f73ca2f45290a9c27db439d) ([#1988](https://github.com/tauri-apps/wry/pull/1988) by [@chippers](https://github.com/tauri-apps/wry/../../chippers)) Deprecate `Error::CustomProtocolTaskInvalid`, which wry no longer returns.
+- [`58793d6`](https://github.com/tauri-apps/wry/commit/58793d6e882a848145e34e2c5612950f4c9de6c6) ([#1976](https://github.com/tauri-apps/wry/pull/1976) by [@ShianMike](https://github.com/tauri-apps/wry/../../ShianMike)) On Windows, release the native container when a webview that fills its host window is dropped.
+- [`f3c4942`](https://github.com/tauri-apps/wry/commit/f3c4942c1e262a19565396b983411850847afaca) ([#2008](https://github.com/tauri-apps/wry/pull/2008) by [@pcbeingused33](https://github.com/tauri-apps/wry/../../pcbeingused33)) On macOS and iOS, fix a crash in the download delegate when the download's original request URL is nil.
+- [`53c99f5`](https://github.com/tauri-apps/wry/commit/53c99f5dfa3ba5227f73ca2f45290a9c27db439d) ([#1988](https://github.com/tauri-apps/wry/pull/1988) by [@chippers](https://github.com/tauri-apps/wry/../../chippers)) On macOS and iOS, fix an async custom protocol response aborting an app built with `panic = "abort"` when WebKit stops its request.
+
 ## [0.58.2]
 
 - [`8aa6a5c`](https://github.com/tauri-apps/wry/commit/8aa6a5c4c75a0a2296f9ba81e88c9f86265000c3) ([#1966](https://github.com/tauri-apps/wry/pull/1966) by [@Legend-Master](https://github.com/tauri-apps/wry/../../Legend-Master)) Fix Android code merge conflict in last version (v0.58.1)
