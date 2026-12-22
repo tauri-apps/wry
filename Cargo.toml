@@ -177,6 +177,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "objc2-core-foundation",
   "NSApplication",
+  "NSAlert",
   "NSButton",
   "NSControl",
   "NSEvent",
@@ -190,6 +191,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSMenu",
   "NSGraphics",
   "NSScreen",
+  "NSTextField",
 ] }
 
 [target."cfg(target_os = \"android\")".dependencies]
