@@ -36,7 +36,11 @@ abstract class WryActivity : AppCompatActivity() {
     private lateinit var mWebView: RustWebView
     private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var activityLauncher: ActivityResultLauncher<Intent>
-    private var permissionListener: ((Boolean?) -> Unit)? = null
+    // Only one permission dialog can be in flight: a second launch is cancelled by the system and
+    // its result would reach the wrong listener, so requests are queued and run one at a time.
+    private class PendingPermissionRequest(val permissions: Array<String>, val listener: (Boolean?) -> Unit)
+    private val queuedPermissionRequests = ArrayDeque<PendingPermissionRequest>()
+    private var activePermissionRequest: PendingPermissionRequest? = null
     private var activityListener: ((ActivityResult?) -> Unit)? = null
     var id: Int = 0
     open val handleBackNavigation: Boolean = true
@@ -48,8 +52,16 @@ abstract class WryActivity : AppCompatActivity() {
     open fun onWebViewHistoryChanged(webView: WebView) { }
 
     fun requestPermissions(permissions: Array<String>, listener: (Boolean?) -> Unit) {
-        permissionListener = listener
-        permissionLauncher.launch(permissions)
+        queuedPermissionRequests.addLast(PendingPermissionRequest(permissions, listener))
+        if (activePermissionRequest == null) {
+            launchNextPermissionRequest()
+        }
+    }
+
+    private fun launchNextPermissionRequest() {
+        val next = queuedPermissionRequests.removeFirstOrNull() ?: return
+        activePermissionRequest = next
+        permissionLauncher.launch(next.permissions)
     }
 
     fun launchActivityForResult(intent: Intent, listener: (ActivityResult?) -> Unit) {
@@ -120,10 +132,12 @@ abstract class WryActivity : AppCompatActivity() {
         permissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
         ) { isGranted ->
-            permissionListener?.let { listener ->
+            activePermissionRequest?.let { request ->
+                activePermissionRequest = null
                 val allGranted = isGranted.values.all { it }
-                listener(allGranted)
+                request.listener(allGranted)
             }
+            launchNextPermissionRequest()
         }
         activityLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
