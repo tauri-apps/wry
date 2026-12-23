@@ -26,7 +26,8 @@ use objc2_web_kit::WKWebView;
 pub struct WryWebViewIvars {
   pub(crate) is_child: bool,
   #[cfg(target_os = "macos")]
-  pub(crate) drag_drop_handler: Box<dyn Fn(DragDropEvent) -> bool>,
+  /// `None` when the app installed no drag drop handler: drags are then left to WebKit entirely.
+  pub(crate) drag_drop_handler: Option<Box<dyn Fn(DragDropEvent) -> bool>>,
   #[cfg(target_os = "macos")]
   pub(crate) accept_first_mouse: objc2::runtime::Bool,
   #[cfg(target_os = "ios")]
