@@ -104,6 +104,9 @@ use http::Request;
 
 use crate::util::Counter;
 
+/// Scripts to evaluate once the first page load commits, along with their callbacks.
+type PendingScripts = Arc<Mutex<Option<Vec<(String, Option<Box<dyn Fn(String) + Send>>)>>>>;
+
 static COUNTER: Counter = Counter::new();
 
 static WEBVIEW_STATE: LazyLock<RwLock<HashMap<String, WebViewState>>> =
@@ -203,7 +206,7 @@ pub(crate) struct InnerWebView {
   ns_view: Retained<NSView>,
   #[allow(dead_code)]
   is_child: bool,
-  pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
+  pending_scripts: PendingScripts,
   // Note that if following functions signatures are changed in the future,
   // all functions pointer declarations in objc callbacks below all need to get updated.
   ipc_handler_delegate: Option<Retained<WryWebViewDelegate>>,
@@ -810,70 +813,74 @@ impl InnerWebView {
 
   pub fn eval(&self, js: &str, callback: Option<impl Fn(String) + Send + 'static>) -> Result<()> {
     if let Some(scripts) = &mut *self.pending_scripts.lock().unwrap() {
-      scripts.push(js.into());
+      scripts.push((js.into(), callback.map(|c| Box::new(c) as _)));
     } else {
-      // Safety: objc runtime calls are unsafe
-      unsafe {
+      Self::evaluate_script(&self.webview, js, callback);
+    }
+
+    Ok(())
+  }
+
+  fn evaluate_script(
+    webview: &WKWebView,
+    js: &str,
+    callback: Option<impl Fn(String) + Send + 'static>,
+  ) {
+    // Safety: objc runtime calls are unsafe
+    unsafe {
+      #[cfg(feature = "tracing")]
+      let span = Mutex::new(Some(tracing::debug_span!("wry::eval").entered()));
+
+      // we need to check if the callback exists outside the handler otherwise it's a segfault
+      if let Some(callback) = callback {
+        let handler = block2::RcBlock::new(move |val: *mut AnyObject, _err: *mut NSError| {
+          #[cfg(feature = "tracing")]
+          span.lock().unwrap().take();
+
+          #[cfg(feature = "tracing")]
+          if !_err.is_null() {
+            let description = (*_err).localizedDescription().to_string();
+            tracing::debug!("Exception during script eval: {description}");
+          }
+
+          let mut result = String::new();
+
+          if !val.is_null() {
+            let json_ns_data = NSJSONSerialization::dataWithJSONObject_options_error(
+              &*val,
+              objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
+            )
+            .unwrap();
+            let json_string = NSString::alloc();
+            let json_string =
+              NSString::initWithData_encoding(json_string, &json_ns_data, NSUTF8StringEncoding)
+                .unwrap();
+
+            result = json_string.to_string();
+          }
+
+          callback(result);
+        });
+
+        webview.evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&handler));
+      } else {
         #[cfg(feature = "tracing")]
-        let span = Mutex::new(Some(tracing::debug_span!("wry::eval").entered()));
-
-        // we need to check if the callback exists outside the handler otherwise it's a segfault
-        if let Some(callback) = callback {
-          let handler = block2::RcBlock::new(move |val: *mut AnyObject, _err: *mut NSError| {
-            #[cfg(feature = "tracing")]
+        let handler = Some(block2::RcBlock::new(
+          move |_val: *mut AnyObject, _err: *mut NSError| {
             span.lock().unwrap().take();
-
             #[cfg(feature = "tracing")]
             if !_err.is_null() {
               let description = (*_err).localizedDescription().to_string();
               tracing::debug!("Exception during script eval: {description}");
             }
+          },
+        ));
+        #[cfg(not(feature = "tracing"))]
+        let handler: Option<block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)>> = None;
 
-            let mut result = String::new();
-
-            if !val.is_null() {
-              let json_ns_data = NSJSONSerialization::dataWithJSONObject_options_error(
-                &*val,
-                objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
-              )
-              .unwrap();
-              let json_string = NSString::alloc();
-              let json_string =
-                NSString::initWithData_encoding(json_string, &json_ns_data, NSUTF8StringEncoding)
-                  .unwrap();
-
-              result = json_string.to_string();
-            }
-
-            callback(result);
-          });
-
-          self
-            .webview
-            .evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&handler));
-        } else {
-          #[cfg(feature = "tracing")]
-          let handler = Some(block2::RcBlock::new(
-            move |_val: *mut AnyObject, _err: *mut NSError| {
-              span.lock().unwrap().take();
-              #[cfg(feature = "tracing")]
-              if !_err.is_null() {
-                let description = (*_err).localizedDescription().to_string();
-                tracing::debug!("Exception during script eval: {description}");
-              }
-            },
-          ));
-          #[cfg(not(feature = "tracing"))]
-          let handler: Option<block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)>> = None;
-
-          self
-            .webview
-            .evaluateJavaScript_completionHandler(&NSString::from_str(js), handler.as_deref());
-        }
+        webview.evaluateJavaScript_completionHandler(&NSString::from_str(js), handler.as_deref());
       }
     }
-
-    Ok(())
   }
 
   fn init(&self, js: &str, for_main_only: bool) {
