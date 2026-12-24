@@ -86,12 +86,15 @@ impl Drop for X11Data {
   }
 }
 
+/// Scripts to run once the first page load commits, along with their callbacks.
+type PendingScripts = Arc<Mutex<Option<Vec<(String, Option<Box<dyn FnOnce(String) + Send>>)>>>>;
+
 pub(crate) struct InnerWebView {
   id: String,
   pub webview: WebView,
   #[cfg(any(debug_assertions, feature = "devtools"))]
   is_inspector_open: Arc<AtomicBool>,
-  pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
+  pending_scripts: PendingScripts,
 
   #[cfg(feature = "x11")]
   x11: Option<X11Data>,
@@ -366,14 +369,8 @@ impl InnerWebView {
       if let LoadEvent::Committed = event {
         let mut pending_scripts_ = pending_scripts.lock().unwrap();
         if let Some(pending_scripts) = pending_scripts_.take() {
-          let cancellable: Option<&Cancellable> = None;
-          for script in pending_scripts {
-            webview.run_javascript(&script, cancellable, |_result| {
-              #[cfg(feature = "tracing")]
-              if let Err(error) = _result {
-                tracing::debug!("Exception during script eval: {error}");
-              }
-            });
+          for (script, callback) in pending_scripts {
+            Self::run_javascript(webview, &script, callback);
           }
         }
       }
@@ -785,35 +782,43 @@ impl InnerWebView {
     callback: Option<impl FnOnce(String) + Send + 'static>,
   ) -> Result<()> {
     if let Some(pending_scripts) = &mut *self.pending_scripts.lock().unwrap() {
-      pending_scripts.push(js.into());
+      pending_scripts.push((js.into(), callback.map(|c| Box::new(c) as _)));
     } else {
-      let cancellable: Option<&Cancellable> = None;
-
-      #[cfg(feature = "tracing")]
-      let span = SendEnteredSpan(tracing::debug_span!("wry::eval").entered());
-
-      self.webview.run_javascript(js, cancellable, |result| {
-        #[cfg(feature = "tracing")]
-        drop(span);
-
-        #[cfg(feature = "tracing")]
-        if let Err(error) = &result {
-          tracing::debug!("Exception during script eval: {error}");
-        }
-
-        if let Some(callback) = callback {
-          let result = result
-            .map(|r| r.js_value().and_then(|js| js.to_json(0)))
-            .unwrap_or_default()
-            .unwrap_or_default()
-            .to_string();
-
-          callback(result);
-        }
-      });
+      Self::run_javascript(&self.webview, js, callback);
     }
 
     Ok(())
+  }
+
+  fn run_javascript(
+    webview: &WebView,
+    js: &str,
+    callback: Option<impl FnOnce(String) + Send + 'static>,
+  ) {
+    let cancellable: Option<&Cancellable> = None;
+
+    #[cfg(feature = "tracing")]
+    let span = SendEnteredSpan(tracing::debug_span!("wry::eval").entered());
+
+    webview.run_javascript(js, cancellable, |result| {
+      #[cfg(feature = "tracing")]
+      drop(span);
+
+      #[cfg(feature = "tracing")]
+      if let Err(error) = &result {
+        tracing::debug!("Exception during script eval: {error}");
+      }
+
+      if let Some(callback) = callback {
+        let result = result
+          .map(|r| r.js_value().and_then(|js| js.to_json(0)))
+          .unwrap_or_default()
+          .unwrap_or_default()
+          .to_string();
+
+        callback(result);
+      }
+    });
   }
 
   fn init(&self, js: &str, for_main_only: bool) -> Result<()> {

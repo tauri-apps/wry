@@ -12,41 +12,22 @@ use objc2_web_kit::WKWebView;
 
 use crate::PageLoadEvent;
 
-use super::class::wry_navigation_delegate::WryNavigationDelegate;
+use super::{InnerWebView, class::wry_navigation_delegate::WryNavigationDelegate};
 
 pub(crate) fn did_commit_navigation(
   this: &WryNavigationDelegate,
   webview: &WKWebView,
   _navigation: &WKNavigation,
 ) {
-  unsafe {
-    // Call on_load_handler
-    if let Some(on_page_load) = &this.ivars().on_page_load_handler {
-      on_page_load(PageLoadEvent::Started);
-    }
+  // Call on_load_handler
+  if let Some(on_page_load) = &this.ivars().on_page_load_handler {
+    on_page_load(PageLoadEvent::Started);
+  }
 
-    // Inject scripts
-    let mut pending_scripts = this.ivars().pending_scripts.lock().unwrap();
-    if let Some(scripts) = &*pending_scripts {
-      for script in scripts {
-        #[cfg(feature = "tracing")]
-        let handler = block2::RcBlock::new(
-          |_val: *mut objc2::runtime::AnyObject, err: *mut objc2_foundation::NSError| {
-            if !err.is_null() {
-              let description = (*err).localizedDescription().to_string();
-              tracing::debug!("Exception during script eval: {description}");
-            }
-          },
-        );
-        #[cfg(feature = "tracing")]
-        let handler = Some(&*handler);
-        #[cfg(not(feature = "tracing"))]
-        let handler = None;
-
-        webview.evaluateJavaScript_completionHandler(&NSString::from_str(script), handler);
-      }
-      *pending_scripts = None;
-    }
+  // Inject scripts
+  let pending_scripts = this.ivars().pending_scripts.lock().unwrap().take();
+  for (script, callback) in pending_scripts.into_iter().flatten() {
+    InnerWebView::evaluate_script(webview, &script, callback);
   }
 }
 
