@@ -551,7 +551,7 @@ pub unsafe fn onPageLoadFailed(
 fn load_error_from_android_error(code: jint) -> LoadError {
   match code {
     ANDROID_ERROR_HOST_LOOKUP => LoadError::HostNotFound,
-    ANDROID_ERROR_CONNECT | ANDROID_ERROR_IO => LoadError::ConnectionFailed,
+    ANDROID_ERROR_CONNECT => LoadError::ConnectionFailed,
     ANDROID_ERROR_TIMEOUT => LoadError::Timeout,
     ANDROID_ERROR_FAILED_SSL_HANDSHAKE => LoadError::Tls,
     _ => LoadError::Other,
@@ -561,7 +561,6 @@ fn load_error_from_android_error(code: jint) -> LoadError {
 // WebViewClient.ERROR_*
 const ANDROID_ERROR_HOST_LOOKUP: jint = -2;
 const ANDROID_ERROR_CONNECT: jint = -6;
-const ANDROID_ERROR_IO: jint = -7;
 const ANDROID_ERROR_TIMEOUT: jint = -8;
 const ANDROID_ERROR_FAILED_SSL_HANDSHAKE: jint = -11;
 

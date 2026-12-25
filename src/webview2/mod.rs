@@ -844,19 +844,18 @@ impl InnerWebView {
 
             let mut is_success = BOOL::default();
             args.IsSuccess(&mut is_success)?;
-            // a response with an HTTP error status is a page, not a failure
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            args.WebErrorStatus(&mut status)?;
             let mut status_code = 0i32;
             if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
               args.HttpStatusCode(&mut status_code)?;
             }
-            if is_success.as_bool() || status_code != 0 {
-              on_page_load_handler(PageLoadEvent::Finished, Self::url_from_webview(&webview)?);
-              return Ok(());
-            }
 
-            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-            args.WebErrorStatus(&mut status)?;
-            if let Some(error) = load_error_from_web_error_status(status) {
+            let error = load_error_from_web_error_status(status);
+            // a response with an HTTP error status is a page, not a failure
+            if is_success.as_bool() || (error.is_some() && status_code >= 400) {
+              on_page_load_handler(PageLoadEvent::Finished, Self::url_from_webview(&webview)?);
+            } else if let Some(error) = error {
               let url = match uri {
                 Some(uri) => uri,
                 None => Self::url_from_webview(&webview)?,

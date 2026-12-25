@@ -1461,11 +1461,14 @@ impl<'a> WebViewBuilder<'a> {
   ///
   /// ## Platform-specific
   ///
-  /// - **Windows**: WebView2 ends a navigation that became a download, one that was superseded, and
-  ///   the one it starts again after a network error as aborted. Nothing is emitted for those. On
-  ///   WebView2 Runtime versions without `ICoreWebView2NavigationCompletedEventArgs2`, some HTTP
-  ///   error responses may be reported as [`PageLoadEvent::Failed`].
+  /// - **Windows**: Neither [`PageLoadEvent::Finished`] nor [`PageLoadEvent::Failed`] is emitted
+  ///   when a load is cancelled, by the navigation handler for example, or when WebView2 ends it as
+  ///   aborted: a navigation that became a download, one that was superseded, and the one it starts
+  ///   again after a network error. On WebView2 Runtime versions without
+  ///   `ICoreWebView2NavigationCompletedEventArgs2`, some HTTP error responses may be reported as
+  ///   [`PageLoadEvent::Failed`].
   /// - **Linux / Android**: [`PageLoadEvent::Finished`] is also emitted for a cancelled load.
+  /// - **Android**: [`PageLoadEvent::Finished`] is also emitted for a rejected certificate.
   pub fn with_on_page_load_handler(
     mut self,
     handler: impl Fn(PageLoadEvent, String) + 'static,
@@ -2668,9 +2671,9 @@ pub enum PageLoadEvent {
   /// Indicates that the page content has finished loading. A response with an HTTP error status
   /// (404, 500, ...) is a page like any other
   Finished,
-  /// Indicates that the page could not be loaded: the load ended without a response from the
-  /// server. Emitted instead of [`PageLoadEvent::Finished`], also when the platform shows its
-  /// built-in error page. [`PageLoadEvent::Started`] may not have been emitted before
+  /// Indicates that the page could not be loaded, or not completely. Emitted instead of
+  /// [`PageLoadEvent::Finished`], also when the platform shows its built-in error page.
+  /// [`PageLoadEvent::Started`] may not have been emitted before
   Failed(LoadError),
 }
 

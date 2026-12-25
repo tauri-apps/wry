@@ -8,8 +8,8 @@ pub enum LoadError {
   ///
   /// ## Platform-specific
   ///
-  /// - **Android**: Never produced; the platform reports an offline device as
-  ///   [`LoadError::HostNotFound`] or [`LoadError::ConnectionFailed`].
+  /// - **Android**: Never produced; an offline device is reported as [`LoadError::HostNotFound`].
+  /// - **Linux**: An offline device may be reported as [`LoadError::HostNotFound`].
   Offline,
   /// The host name could not be resolved.
   HostNotFound,
@@ -26,7 +26,8 @@ pub enum LoadError {
   ///
   /// ## Platform-specific
   ///
-  /// - **Android**: Certificate errors (`WebViewClient.onReceivedSslError`) are not reported.
+  /// - **Android**: Not produced for a rejected certificate; the load is reported as
+  ///   [`crate::PageLoadEvent::Finished`].
   Tls,
   /// Any other failure.
   Other,

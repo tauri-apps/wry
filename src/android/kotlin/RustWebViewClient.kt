@@ -134,7 +134,7 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
     override fun onPageFinished(view: WebView, url: String) {
         // the replaced page can still finish before the reload starts; it never reported onPageLoading
         if (url == replacedPageUrl) return
-        // the failure was already reported in its place
+        // the failure was reported in its place, or the load is being retried
         if (skipNextPageFinished) {
             skipNextPageFinished = false
             return
@@ -152,6 +152,8 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
         // so we must force retry here with loadUrl() to get a chance of the custom protocol to kick in
         // failed custom protocol host loads are left to onPageStarted, which reloads them once their error page commits
         if (error.errorCode == ERROR_CONNECT && request.isForMainFrame && request.url != lastInterceptedUrl && !isCustomProtocolHost(request.url)) {
+            // the retry reports the outcome
+            skipNextPageFinished = true
             // prevent the default error page from showing
             view.stopLoading()
             // without this initial loadUrl the app is stuck
