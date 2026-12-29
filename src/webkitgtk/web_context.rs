@@ -10,7 +10,7 @@ use http::{HeaderName, HeaderValue, Request, Response as HttpResponse, header::C
 use soup::{MessageHeaders, MessageHeadersType};
 use std::{
   borrow::Cow,
-  cell::{Cell, RefCell},
+  cell::RefCell,
   env::current_dir,
   path::{Path, PathBuf},
   rc::Rc,
@@ -25,7 +25,7 @@ use webkit2gtk::{
 pub struct WebContextImpl {
   context: WebContext,
   automation: bool,
-  app_info: Cell<Option<ApplicationInfo>>,
+  app_info: RefCell<Option<ApplicationInfo>>,
 }
 
 impl WebContextImpl {
@@ -79,7 +79,7 @@ impl WebContextImpl {
     Self {
       context,
       automation,
-      app_info: Cell::new(Some(app_info)),
+      app_info: RefCell::new(Some(app_info)),
     }
   }
 
