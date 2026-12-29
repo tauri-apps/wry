@@ -21,6 +21,9 @@ pub(crate) unsafe fn collect_paths(drag_info: &ProtocolObject<dyn NSDraggingInfo
   unsafe {
     let pb = drag_info.draggingPasteboard();
     let mut drag_drop_paths = Vec::new();
+    // Links, images or tabs dragged from a browser. Only reported when the drag
+    // holds no files, as on Linux, where they come in the `text/uri-list`.
+    let mut web_urls = Vec::new();
 
     // `readObjectsForClasses:options:` covers both sources publishing per-item
     // `public.file-url` types and the legacy `NSFilenamesPboardType` payload,
@@ -31,6 +34,9 @@ pub(crate) unsafe fn collect_paths(drag_info: &ProtocolObject<dyn NSDraggingInfo
       for item in items.iter() {
         if let Some(url) = item.downcast_ref::<NSURL>() {
           if !url.isFileURL() {
+            if let Some(web_url) = url.absoluteString() {
+              web_urls.push(PathBuf::from(web_url.to_string()));
+            }
             continue;
           }
           // `filePathURL` resolves file reference URLs (`file:///.file/id=...`)
@@ -61,6 +67,9 @@ pub(crate) unsafe fn collect_paths(drag_info: &ProtocolObject<dyn NSDraggingInfo
           }
         }
       }
+    }
+    if drag_drop_paths.is_empty() {
+      drag_drop_paths = web_urls;
     }
     drag_drop_paths
   }

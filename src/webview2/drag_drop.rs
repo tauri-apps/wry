@@ -21,9 +21,11 @@ use windows::{
     Graphics::Gdi::ScreenToClient,
     System::{
       Com::{CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
+      DataExchange::RegisterClipboardFormatW,
+      Memory::{GlobalLock, GlobalSize, GlobalUnlock},
       Ole::{
         CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
-        RegisterDragDrop, RevokeDragDrop,
+        RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
       },
       SystemServices::MODIFIERKEYS_FLAGS,
     },
@@ -35,7 +37,7 @@ use windows::{
       WindowsAndMessaging::{EnumChildWindows, IsChild},
     },
   },
-  core::{BOOL, implement},
+  core::{BOOL, implement, w},
 };
 
 pub(crate) struct DragDropController {
@@ -113,6 +115,8 @@ impl Drop for DragDropController {
 enum FileDropSource {
   HDrop(HDROP),
   ShellItemArray,
+  /// A link, image or tab dragged from a browser: its URL, reported as the path.
+  Url,
 }
 
 #[implement(IDropTarget)]
@@ -196,6 +200,13 @@ impl DragDropTarget {
         Err(_) if Self::iterate_shell_items(&data_obj, &mut callback) => {
           Some(FileDropSource::ShellItemArray)
         }
+        Err(_)
+          if Self::read_url(&data_obj)
+            .map(|url| callback(url.into()))
+            .is_some() =>
+        {
+          Some(FileDropSource::Url)
+        }
         Err(_error) => {
           #[cfg(feature = "tracing")]
           tracing::warn!(
@@ -212,6 +223,42 @@ impl DragDropTarget {
           None
         }
       }
+    }
+  }
+
+  /// Reads the URL that browsers attach when a link, image or tab is dragged
+  /// (the `UniformResourceLocatorW` format). Returns `None` when there is none.
+  ///
+  /// Linux already reports these URLs, as the `text/uri-list` of the drag.
+  unsafe fn read_url(data_obj: &windows_core::Ref<'_, IDataObject>) -> Option<String> {
+    let data_obj = data_obj.as_ref()?;
+    unsafe {
+      let format = RegisterClipboardFormatW(w!("UniformResourceLocatorW"));
+      if format == 0 {
+        return None;
+      }
+      let format = FORMATETC {
+        cfFormat: format as u16,
+        ptd: ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+      };
+      let mut medium = data_obj.GetData(&format).ok()?;
+      let hglobal = medium.u.hGlobal;
+      let text = GlobalLock(hglobal) as *const u16;
+      let url = if text.is_null() {
+        None
+      } else {
+        let max = GlobalSize(hglobal) / 2;
+        let text = std::slice::from_raw_parts(text, max);
+        let len = text.iter().position(|&c| c == 0).unwrap_or(max);
+        let url = String::from_utf16_lossy(&text[..len]);
+        let _ = GlobalUnlock(hglobal);
+        Some(url)
+      };
+      ReleaseStgMedium(&mut medium);
+      url.filter(|url| url.contains("://"))
     }
   }
 
