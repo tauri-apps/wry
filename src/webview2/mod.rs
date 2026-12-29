@@ -1016,7 +1016,13 @@ impl InnerWebView {
 
           let js = {
             let mut js = PWSTR::null();
-            args.TryGetWebMessageAsString(&mut js)?;
+            // A non-string web message is not an IPC request. Returning the
+            // TryGetWebMessageAsString error here makes this handler fail, and
+            // WebView2 then does not call WebMessageReceived handlers that the
+            // application registered after this one.
+            if args.TryGetWebMessageAsString(&mut js).is_err() {
+              return Ok(());
+            }
             take_pwstr(js)
           };
 
