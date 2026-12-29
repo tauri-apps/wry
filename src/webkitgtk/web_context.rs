@@ -10,7 +10,7 @@ use http::{HeaderName, HeaderValue, Request, Response as HttpResponse, header::C
 use soup::{MessageHeaders, MessageHeadersType};
 use std::{
   borrow::Cow,
-  cell::RefCell,
+  cell::{Cell, RefCell},
   env::current_dir,
   path::{Path, PathBuf},
   rc::Rc,
@@ -25,7 +25,7 @@ use webkit2gtk::{
 pub struct WebContextImpl {
   context: WebContext,
   automation: bool,
-  app_info: Option<ApplicationInfo>,
+  app_info: Cell<Option<ApplicationInfo>>,
 }
 
 impl WebContextImpl {
@@ -79,7 +79,7 @@ impl WebContextImpl {
     Self {
       context,
       automation,
-      app_info: Some(app_info),
+      app_info: Cell::new(Some(app_info)),
     }
   }
 
@@ -88,7 +88,7 @@ impl WebContextImpl {
     self.context.set_automation_allowed(flag);
   }
 
-  pub fn set_web_extensions_directory(&mut self, path: &Path) {
+  pub fn set_web_extensions_directory(&self, path: &Path) {
     self
       .context
       .set_web_extensions_directory(&path.to_string_lossy());
@@ -101,7 +101,7 @@ pub trait WebContextExt {
   fn context(&self) -> &WebContext;
 
   /// Register a custom protocol to the web context.
-  fn register_uri_scheme<F>(&mut self, name: &str, handler: F) -> crate::Result<()>
+  fn register_uri_scheme<F>(&self, name: &str, handler: F) -> crate::Result<()>
   where
     F: Fn(crate::WebViewId, Request<Vec<u8>>, RequestAsyncResponder) + 'static;
 
@@ -113,10 +113,10 @@ pub trait WebContextExt {
   /// **Note:** `libwebkit2gtk` only allows 1 automation context at a time.
   fn allows_automation(&self) -> bool;
 
-  fn register_automation(&mut self, webview: WebView);
+  fn register_automation(&self, webview: WebView);
 
   fn register_download_handler(
-    &mut self,
+    &self,
     download_started_callback: Option<Box<dyn FnMut(String, &mut PathBuf) -> bool>>,
     download_completed_callback: Option<Rc<dyn Fn(String, Option<PathBuf>, bool) + 'static>>,
   );
@@ -127,7 +127,7 @@ impl WebContextExt for super::WebContext {
     &self.os.context
   }
 
-  fn register_uri_scheme<F>(&mut self, name: &str, handler: F) -> crate::Result<()>
+  fn register_uri_scheme<F>(&self, name: &str, handler: F) -> crate::Result<()>
   where
     F: Fn(crate::WebViewId, Request<Vec<u8>>, RequestAsyncResponder) + 'static,
   {
@@ -284,8 +284,10 @@ impl WebContextExt for super::WebContext {
     self.os.automation
   }
 
-  fn register_automation(&mut self, webview: WebView) {
-    if let (true, Some(app_info)) = (self.os.automation, self.os.app_info.take()) {
+  fn register_automation(&self, webview: WebView) {
+    if self.os.automation
+      && let Some(app_info) = self.os.app_info.take()
+    {
       self.os.context.connect_automation_started(move |_, auto| {
         let webview = webview.clone();
         auto.set_application_info(&app_info);
@@ -303,7 +305,7 @@ impl WebContextExt for super::WebContext {
   }
 
   fn register_download_handler(
-    &mut self,
+    &self,
     download_started_handler: Option<Box<dyn FnMut(String, &mut PathBuf) -> bool>>,
     download_completed_handler: Option<Rc<dyn Fn(String, Option<PathBuf>, bool) + 'static>>,
   ) {

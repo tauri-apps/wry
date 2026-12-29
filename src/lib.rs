@@ -542,7 +542,7 @@ struct WebViewAttributes<'a> {
 
   /// Web context to be shared with this webview.
   #[allow(unused)]
-  pub context: Option<&'a mut WebContext>,
+  pub context: Option<&'a WebContext>,
 
   /// Whether the WebView should have a custom user-agent.
   pub user_agent: Option<String>,
@@ -928,7 +928,7 @@ impl<'a> WebViewBuilder<'a> {
   }
 
   /// Create a new [`WebViewBuilder`] with a web context that can be shared with multiple [`WebView`]s.
-  pub fn new_with_web_context(web_context: &'a mut WebContext) -> Self {
+  pub fn new_with_web_context(web_context: &'a WebContext) -> Self {
     let attrs = WebViewAttributes {
       context: Some(web_context),
       ..Default::default()
@@ -1087,14 +1087,8 @@ impl<'a> WebViewBuilder<'a> {
   where
     F: Fn(WebViewId, Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> + Send + Sync + 'static,
   {
-    #[cfg(any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd",
-    ))]
-    if let Some(context) = &mut self.attrs.context {
+    #[cfg(gtk)]
+    if let Some(context) = self.attrs.context {
       if context.is_custom_protocol_registered(&name) {
         let err = Err(crate::Error::DuplicateCustomProtocol(name));
         self.error = self.error.and(err);
@@ -1151,14 +1145,8 @@ impl<'a> WebViewBuilder<'a> {
   where
     F: Fn(WebViewId, Request<Vec<u8>>, RequestAsyncResponder) + Send + Sync + 'static,
   {
-    #[cfg(any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd",
-    ))]
-    if let Some(context) = &mut self.attrs.context {
+    #[cfg(gtk)]
+    if let Some(context) = self.attrs.context {
       if context.is_custom_protocol_registered(&name) {
         let err = Err(crate::Error::DuplicateCustomProtocol(name));
         self.error = self.error.and(err);

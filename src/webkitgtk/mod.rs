@@ -259,18 +259,15 @@ impl InnerWebView {
     W: IsA<gtk::Container>,
   {
     // default_context allows us to create a scoped context on-demand
-    let mut default_context;
+    let default_context;
     let web_context = if attributes.incognito {
       default_context = WebContext::new_ephemeral();
-      &mut default_context
+      &default_context
+    } else if let Some(context) = attributes.context {
+      context
     } else {
-      match attributes.context.take() {
-        Some(w) => w,
-        None => {
-          default_context = Default::default();
-          &mut default_context
-        }
-      }
+      default_context = WebContext::default();
+      &default_context
     };
     if let Some(proxy_setting) = &attributes.proxy_config {
       let proxy_uri = match proxy_setting {
@@ -470,7 +467,7 @@ impl InnerWebView {
 
   fn attach_handlers(
     webview: &WebView,
-    web_context: &mut WebContext,
+    web_context: &WebContext,
     attributes: &mut WebViewAttributes,
   ) {
     // window.close()
