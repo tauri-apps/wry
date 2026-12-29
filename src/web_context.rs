@@ -43,9 +43,9 @@ impl WebContext {
   /// [^1]: <https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2environment.createcorewebview2controllerasync?view=webview2-dotnet-1.0.3719.77#:~:text=WebView%20creation%20fails%20if%20a%20running%20instance%20using%20the%20same%20user%20data%20folder%20exists%2C%20and%20the%20Environment%20objects%20have%20different%20CoreWebView2EnvironmentOptions.>
   pub fn new(data_directory: Option<PathBuf>) -> Self {
     Self {
-      data_directory,
       #[cfg(gtk)]
       os: WebContextImpl::new(data_directory.as_deref()),
+      data_directory,
       #[cfg(gtk)]
       custom_protocols: Default::default(),
     }
