@@ -26,6 +26,37 @@ use objc2_web_kit::{
 use crate::{NewWindowFeatures, NewWindowResponse, PermissionKind, PermissionResponse, WryWebView};
 
 #[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default)]
+struct RequestedWindowRect {
+  x: Option<f64>,
+  y: Option<f64>,
+  width: Option<f64>,
+  height: Option<f64>,
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_new_window_rect(
+  defaults: objc2_foundation::NSRect,
+  window_screen_frame: Option<objc2_foundation::NSRect>,
+  fallback_screen_frame: Option<objc2_foundation::NSRect>,
+  requested: RequestedWindowRect,
+) -> objc2_foundation::NSRect {
+  let screen_frame = window_screen_frame.or(fallback_screen_frame);
+  let size = objc2_foundation::NSSize::new(
+    requested.width.unwrap_or(defaults.size.width),
+    requested.height.unwrap_or(defaults.size.height),
+  );
+  let position = objc2_foundation::NSPoint::new(
+    requested.x.unwrap_or(defaults.origin.x),
+    match (requested.y, screen_frame) {
+      (Some(y), Some(screen_frame)) => screen_frame.size.height - y - size.height,
+      _ => defaults.origin.y,
+    },
+  );
+  objc2_foundation::NSRect::new(position, size)
+}
+
+#[cfg(target_os = "macos")]
 struct NewWindow {
   #[allow(dead_code)]
   ns_window: Retained<objc2_app_kit::NSWindow>,
@@ -187,31 +218,29 @@ define_class!(
     ) -> Option<Retained<objc2_web_kit::WKWebView>> {
       if let Some(new_window_req_handler) = &self.ivars().new_window_req_handler {
         let request = unsafe { action.request() };
-        let url = request.URL().unwrap().absoluteString().unwrap();
+        let url = request
+          .URL()
+          .and_then(|url| url.absoluteString())
+          .map(|url| url.to_string())
+          .unwrap_or_default();
 
-        let current_window = webview.window().unwrap();
-        let screen = current_window.screen().unwrap();
-        let screen_frame = screen.frame();
+        let requested = RequestedWindowRect {
+          x: unsafe { window_features.x() }.map(|x| x.doubleValue()),
+          y: unsafe { window_features.y() }.map(|y| y.doubleValue()),
+          width: unsafe { window_features.width() }.map(|width| width.doubleValue()),
+          height: unsafe { window_features.height() }.map(|height| height.doubleValue()),
+        };
 
         match new_window_req_handler(
-          url.to_string(),
+          url,
           NewWindowFeatures {
-            size: if let (Some(width), Some(height)) =
-              unsafe { (window_features.width(), window_features.height()) }
-            {
-              Some(dpi::LogicalSize::new(
-                width.doubleValue(),
-                height.doubleValue(),
-              ))
-            } else {
-              None
+            size: match (requested.width, requested.height) {
+              (Some(width), Some(height)) => Some(dpi::LogicalSize::new(width, height)),
+              _ => None,
             },
-            position: if let (Some(x), Some(y)) =
-              unsafe { (window_features.x(), window_features.y()) }
-            {
-              Some(dpi::LogicalPosition::new(x.doubleValue(), y.doubleValue()))
-            } else {
-              None
+            position: match (requested.x, requested.y) {
+              (Some(x), Some(y)) => Some(dpi::LogicalPosition::new(x, y)),
+              _ => None,
             },
             opener: crate::NewWindowOpener {
               webview: webview.into(),
@@ -220,22 +249,29 @@ define_class!(
           },
         ) {
           NewWindowResponse::Allow => {
-            let mtm = MainThreadMarker::new().unwrap();
+            let mtm = self.mtm();
 
-            let defaults = current_window.frame();
-            let size = objc2_foundation::NSSize::new(
-              unsafe { window_features.width() }
-                .map_or(defaults.size.width, |width| width.doubleValue()),
-              unsafe { window_features.height() }
-                .map_or(defaults.size.height, |height| height.doubleValue()),
+            let current_window = webview.window();
+            let defaults = current_window
+              .as_ref()
+              .map_or_else(|| webview.frame(), |window| window.frame());
+            let window_screen_frame = current_window
+              .as_ref()
+              .and_then(|window| window.screen())
+              .map(|screen| screen.frame());
+            let fallback_screen_frame = if window_screen_frame.is_some() {
+              None
+            } else {
+              objc2_app_kit::NSScreen::mainScreen(mtm)
+                .or_else(|| objc2_app_kit::NSScreen::screens(mtm).firstObject())
+                .map(|screen| screen.frame())
+            };
+            let rect = resolve_new_window_rect(
+              defaults,
+              window_screen_frame,
+              fallback_screen_frame,
+              requested,
             );
-            let position = objc2_foundation::NSPoint::new(
-              unsafe { window_features.x() }.map_or(defaults.origin.x, |x| x.doubleValue()),
-              unsafe { window_features.y() }.map_or(defaults.origin.y, |y| {
-                screen_frame.size.height - y.doubleValue() - size.height
-              }),
-            );
-            let rect = objc2_foundation::NSRect::new(position, size);
 
             let mut flags = objc2_app_kit::NSWindowStyleMask::Titled
               | objc2_app_kit::NSWindowStyleMask::Closable
@@ -321,5 +357,122 @@ impl WryWebViewUIDelegate {
         permission_handler,
       });
     unsafe { msg_send![super(delegate), init] }
+  }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+  use super::*;
+  use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+  fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+  }
+
+  #[test]
+  fn new_window_rect_uses_window_screen_when_present() {
+    let defaults = rect(10.0, 20.0, 800.0, 600.0);
+    let window_screen = rect(0.0, 0.0, 1440.0, 900.0);
+    let fallback_screen = rect(0.0, 0.0, 1920.0, 1080.0);
+    let requested = RequestedWindowRect {
+      x: Some(100.0),
+      y: Some(50.0),
+      width: Some(400.0),
+      height: Some(300.0),
+    };
+
+    let result = resolve_new_window_rect(
+      defaults,
+      Some(window_screen),
+      Some(fallback_screen),
+      requested,
+    );
+
+    assert_eq!(result, rect(100.0, 550.0, 400.0, 300.0));
+  }
+
+  #[test]
+  fn new_window_rect_uses_defaults_when_nothing_requested() {
+    let defaults = rect(10.0, 20.0, 800.0, 600.0);
+    let window_screen = rect(0.0, 0.0, 1440.0, 900.0);
+
+    let result = resolve_new_window_rect(
+      defaults,
+      Some(window_screen),
+      None,
+      RequestedWindowRect::default(),
+    );
+
+    assert_eq!(result, defaults);
+  }
+
+  #[test]
+  fn new_window_rect_handles_partial_requested_features() {
+    let defaults = rect(10.0, 20.0, 800.0, 600.0);
+    let window_screen = rect(0.0, 0.0, 1440.0, 900.0);
+
+    let x_and_width = resolve_new_window_rect(
+      defaults,
+      Some(window_screen),
+      None,
+      RequestedWindowRect {
+        x: Some(120.0),
+        y: None,
+        width: Some(500.0),
+        height: None,
+      },
+    );
+    assert_eq!(x_and_width, rect(120.0, 20.0, 500.0, 600.0));
+
+    let y_and_height = resolve_new_window_rect(
+      defaults,
+      Some(window_screen),
+      None,
+      RequestedWindowRect {
+        x: None,
+        y: Some(100.0),
+        width: None,
+        height: Some(250.0),
+      },
+    );
+    assert_eq!(y_and_height, rect(10.0, 550.0, 800.0, 250.0));
+  }
+
+  #[test]
+  fn new_window_rect_falls_back_to_fallback_screen_when_window_has_no_screen() {
+    let defaults = rect(-30000.0, -30000.0, 800.0, 600.0);
+    let fallback_screen = rect(0.0, 0.0, 1920.0, 1080.0);
+    let requested = RequestedWindowRect {
+      x: Some(100.0),
+      y: Some(80.0),
+      width: Some(400.0),
+      height: Some(300.0),
+    };
+
+    let result = resolve_new_window_rect(defaults, None, Some(fallback_screen), requested);
+
+    assert_eq!(result, rect(100.0, 700.0, 400.0, 300.0));
+  }
+
+  #[test]
+  fn new_window_rect_handles_no_screen_without_panicking() {
+    let defaults = rect(-30000.0, -30000.0, 800.0, 600.0);
+
+    let with_requested = resolve_new_window_rect(
+      defaults,
+      None,
+      None,
+      RequestedWindowRect {
+        x: Some(100.0),
+        y: Some(80.0),
+        width: Some(400.0),
+        height: Some(300.0),
+      },
+    );
+    assert_eq!(with_requested, rect(100.0, -30000.0, 400.0, 300.0));
+
+    let without_requested =
+      resolve_new_window_rect(defaults, None, None, RequestedWindowRect::default());
+    assert_eq!(without_requested, defaults);
   }
 }
