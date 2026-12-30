@@ -18,6 +18,11 @@ pub enum Error {
   #[error("Couldn't find X11 Display")]
   X11DisplayNotFound,
   #[cfg(all(gtk, feature = "x11"))]
+  #[error(
+    "the default GDK display is not X11; initialize GTK/GDK with an X11 backend before using an X11 window handle"
+  )]
+  X11DisplayBackendMismatch,
+  #[cfg(all(gtk, feature = "x11"))]
   #[error(transparent)]
   XlibError(#[from] x11_dl::error::OpenError),
   #[error("Failed to initialize the script")]

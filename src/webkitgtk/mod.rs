@@ -70,19 +70,34 @@ mod web_context;
 struct X11Data {
   is_child: bool,
   xlib: Xlib,
+  gdk_display: X11Display,
   x11_display: *mut std::ffi::c_void,
   x11_window: c_ulong,
-  gtk_window: gtk::Window,
+  gtk_window: Option<gtk::Window>,
 }
 
 #[cfg(feature = "x11")]
 impl Drop for X11Data {
   fn drop(&mut self) {
+    if let Some(gtk_window) = self.gtk_window.take() {
+      gtk_window.close();
+      drop(gtk_window);
+    }
+    for _ in 0..64 {
+      if !gtk::events_pending() {
+        break;
+      }
+      gtk::main_iteration_do(false);
+    }
     // when not a child, `x11_window` is the window we were given, which we do not own
     if self.is_child {
+      self.gdk_display.error_trap_push();
       unsafe { (self.xlib.XDestroyWindow)(self.x11_display as _, self.x11_window) };
+      let error = self.gdk_display.error_trap_pop();
+      if error != 0 && error != i32::from(BadWindow) {
+        eprintln!("wry: XDestroyWindow failed with X11 error code {error}");
+      }
     }
-    self.gtk_window.close();
   }
 }
 
@@ -155,7 +170,9 @@ impl InnerWebView {
     let xlib = Xlib::open()?;
 
     let gdk_display = gdk::Display::default().ok_or(crate::Error::X11DisplayNotFound)?;
-    let gx11_display: &X11Display = gdk_display.downcast_ref().unwrap();
+    let gx11_display: &X11Display = gdk_display
+      .downcast_ref()
+      .ok_or(crate::Error::X11DisplayBackendMismatch)?;
     let raw = gx11_display.as_ptr();
 
     let x11_display = unsafe { gdkx11::ffi::gdk_x11_display_get_xdisplay(raw) };
@@ -183,9 +200,10 @@ impl InnerWebView {
       w.x11.replace(X11Data {
         is_child,
         xlib,
+        gdk_display: gx11_display.clone(),
         x11_display: x11_display as _,
         x11_window,
-        gtk_window,
+        gtk_window: Some(gtk_window),
       });
 
       w
@@ -220,6 +238,11 @@ impl InnerWebView {
     if attributes.visible {
       unsafe { (xlib.XMapWindow)(display, window) };
     }
+
+    // GDK adopts this XID immediately below. Publish the Xlib create/map
+    // requests before GDK inspects the foreign window so the resource is
+    // guaranteed to exist on the server.
+    unsafe { (xlib.XSync)(display, False) };
 
     window
   }
@@ -1000,12 +1023,13 @@ impl InnerWebView {
 
     #[cfg(feature = "x11")]
     if let Some(x11_data) = &self.x11 {
-      let window = &x11_data.gtk_window;
-      window.move_(x, y);
-      if let Some(window) = window.window() {
-        window.resize(width, height);
+      if let Some(window) = &x11_data.gtk_window {
+        window.move_(x, y);
+        if let Some(window) = window.window() {
+          window.resize(width, height);
+        }
+        window.size_allocate(&gtk::Allocation::new(0, 0, width, height));
       }
-      window.size_allocate(&gtk::Allocation::new(0, 0, width, height));
     }
 
     if let Some(fixed) = self.fixed_parent() {
@@ -1035,10 +1059,12 @@ impl InnerWebView {
   fn set_visible_gtk(&self, visible: bool) {
     if let Some(x11_data) = &self.x11 {
       if x11_data.is_child {
-        if visible {
-          x11_data.gtk_window.show_all();
-        } else {
-          x11_data.gtk_window.hide();
+        if let Some(gtk_window) = &x11_data.gtk_window {
+          if visible {
+            gtk_window.show_all();
+          } else {
+            gtk_window.hide();
+          }
         }
       }
     }
