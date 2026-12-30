@@ -30,6 +30,7 @@ use std::{
   collections::HashMap,
   rc::Rc,
   sync::{Arc, Mutex},
+  time::{Duration, SystemTime},
 };
 #[cfg(any(debug_assertions, feature = "devtools"))]
 use webkit2gtk::WebInspectorExt;
@@ -1106,8 +1107,8 @@ impl InnerWebView {
 
     let expires = cookie.expires();
     let expires = match expires {
-      Some(datetime) => cookie::time::OffsetDateTime::from_unix_timestamp(datetime.to_unix())
-        .ok()
+      Some(datetime) => SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(datetime.to_unix() as u64))
         .map(cookie::Expiration::DateTime),
       None => Some(cookie::Expiration::Session),
     };
@@ -1122,16 +1123,21 @@ impl InnerWebView {
     let mut soup_cookie = soup::Cookie::new(
       cookie.name(),
       cookie.value(),
-      cookie.domain().unwrap_or(""),
+      cookie.domain_verbatim().unwrap_or(""),
       cookie.path().unwrap_or(""),
       cookie
         .max_age()
-        .map(|d| d.whole_seconds() as i32)
+        .map(|d| i32::try_from(d.as_secs()).unwrap_or(i32::MAX))
         .unwrap_or(-1),
     );
 
     if let Some(dt) = cookie.expires_datetime() {
-      soup_cookie.set_expires(&gtk::glib::DateTime::from_unix_utc(dt.unix_timestamp()).unwrap());
+      // Should not fail, ignore invalid expires dates that's earlier than `UNIX_EPOCH`
+      if let Ok(since_unix_epoch) = dt.duration_since(SystemTime::UNIX_EPOCH) {
+        soup_cookie.set_expires(
+          &gtk::glib::DateTime::from_unix_utc(since_unix_epoch.as_secs() as i64).unwrap(),
+        );
+      }
     }
 
     if let Some(http_only) = cookie.http_only() {

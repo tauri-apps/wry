@@ -41,7 +41,7 @@ fn main() -> wry::Result<()> {
       .path("/")
       .secure(true)
       .http_only(true)
-      .max_age(cookie::time::Duration::seconds(10))
+      .max_age(std::time::Duration::from_secs(10))
       .inner(),
   )?;
 
@@ -50,13 +50,13 @@ fn main() -> wry::Result<()> {
   webview.set_cookie(cookie_deleted.inner())?;
   println!("Setting Cookies:");
   for cookie in webview.cookies()? {
-    println!("\t{cookie}");
+    println!("\t{}", cookie.unescaped());
   }
 
   println!("After Deleting:");
   webview.delete_cookie(cookie_deleted.inner())?;
   for cookie in webview.cookies()? {
-    println!("\t{cookie}");
+    println!("\t{}", cookie.unescaped());
   }
 
   event_loop.run(move |event, _, control_flow| {
