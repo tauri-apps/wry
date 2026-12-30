@@ -11,7 +11,7 @@ use objc2::{
 #[allow(deprecated)]
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{NSDragOperation, NSDraggingInfo};
-use objc2_foundation::{NSArray, NSRect, NSString, NSURL};
+use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSString, NSURL};
 
 use crate::DragDropEvent;
 
@@ -66,14 +66,55 @@ pub(crate) unsafe fn collect_paths(drag_info: &ProtocolObject<dyn NSDraggingInfo
   }
 }
 
+/// Converts a drag location to the page's coordinates: from the top-left of
+/// the web content, in points.
+///
+/// `location` is in the window's base coordinate system, so it is converted to
+/// the webview's own coordinates first. This accounts for where the webview
+/// sits in the window, such as a child webview or a webview shrunk by docked
+/// Web Inspector.
+///
+/// The web content can also start below the webview's top edge: when the
+/// webview extends under an opaque title bar (a window with a full-size
+/// content view), WebKit insets the page by the title bar height. Those
+/// insets are subtracted so the position matches the page's `clientX` and
+/// `clientY`, which is what Windows and Linux report.
+fn drag_position(this: &WryWebView, location: NSPoint) -> (i32, i32) {
+  let point = this.convertPoint_fromView(location, None);
+  let y = if this.isFlipped() {
+    point.y
+  } else {
+    this.bounds().size.height - point.y
+  };
+  let (top, left) = content_insets(this);
+  ((point.x - left) as i32, (y - top) as i32)
+}
+
+/// The top and left insets of the web content within the webview, in points.
+fn content_insets(this: &WryWebView) -> (f64, f64) {
+  unsafe {
+    // <https://developer.apple.com/documentation/webkit/wkwebview/obscuredcontentinsets>
+    // Available: macOS 26+
+    if this.respondsToSelector(objc2::sel!(obscuredContentInsets)) {
+      let insets = this.obscuredContentInsets();
+      return (insets.top, insets.left);
+    }
+    // NOTE: Private API. Before macOS 26, WebKit exposes the automatic title
+    // bar inset as `_topContentInset`.
+    if this.respondsToSelector(objc2::sel!(_topContentInset)) {
+      let top: f64 = objc2::msg_send![this, _topContentInset];
+      return (top, 0.0);
+    }
+  }
+  (0.0, 0.0)
+}
+
 pub(crate) fn dragging_entered(
   this: &WryWebView,
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> NSDragOperation {
   let paths = unsafe { collect_paths(drag_info) };
-  let dl = drag_info.draggingLocation();
-  let frame: NSRect = this.frame();
-  let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+  let position = drag_position(this, drag_info.draggingLocation());
 
   let listener = &this.ivars().drag_drop_handler;
   if !listener(DragDropEvent::Enter { paths, position }) {
@@ -88,9 +129,7 @@ pub(crate) fn dragging_updated(
   this: &WryWebView,
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> NSDragOperation {
-  let dl = drag_info.draggingLocation();
-  let frame: NSRect = this.frame();
-  let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+  let position = drag_position(this, drag_info.draggingLocation());
 
   let listener = &this.ivars().drag_drop_handler;
   if !listener(DragDropEvent::Over { position }) {
@@ -116,9 +155,7 @@ pub(crate) fn perform_drag_operation(
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> Bool {
   let paths = unsafe { collect_paths(drag_info) };
-  let dl = drag_info.draggingLocation();
-  let frame: NSRect = this.frame();
-  let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+  let position = drag_position(this, drag_info.draggingLocation());
 
   let listener = &this.ivars().drag_drop_handler;
   if !listener(DragDropEvent::Drop { paths, position }) {
