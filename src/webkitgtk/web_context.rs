@@ -216,7 +216,7 @@ impl WebContextExt for super::WebContext {
         let request_ = MainThreadRequest(request.clone());
         let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>)> =
           Box::new(move |http_response| {
-            MainContext::default().invoke(move || {
+            invoke_on_main_context(&MainContext::default(), move || {
               let buffer = http_response.body();
               let input = gtk::gio::MemoryInputStream::from_bytes(&gtk::glib::Bytes::from(buffer));
               let content_type = http_response
@@ -401,3 +401,54 @@ impl MainThreadRequest {
 
 unsafe impl Send for MainThreadRequest {}
 unsafe impl Sync for MainThreadRequest {}
+
+fn invoke_on_main_context<F: FnOnce() + Send + 'static>(context: &MainContext, func: F) {
+  context.invoke_with_priority(glib::Priority::HIGH, func);
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::{
+    sync::{
+      Arc,
+      atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+  };
+
+  #[test]
+  #[cfg_attr(miri, ignore)]
+  fn async_protocol_response_not_starved_by_default_priority_source() {
+    let context = MainContext::new();
+    let _guard = context.acquire().expect("acquire test MainContext");
+
+    // Simulate a higher-priority source that is ready on every iteration
+    // (such as WebKitGTK frame-clock / CSS animation work).
+    let busy = glib::timeout_source_new(Duration::ZERO, None, glib::Priority::DEFAULT, || {
+      glib::ControlFlow::Continue
+    });
+    busy.attach(Some(&context));
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran_worker = Arc::clone(&ran);
+    let worker_context = context.clone();
+    std::thread::spawn(move || {
+      invoke_on_main_context(&worker_context, move || {
+        ran_worker.store(true, Ordering::SeqCst);
+      });
+    })
+    .join()
+    .expect("worker thread panicked");
+
+    for _ in 0..10 {
+      context.iteration(false);
+    }
+
+    busy.destroy();
+    assert!(
+      ran.load(Ordering::SeqCst),
+      "response callback was starved while a DEFAULT-priority source was ready"
+    );
+  }
+}
