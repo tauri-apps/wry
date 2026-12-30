@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use std::sync::{Arc, Mutex};
-
 use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject};
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
 use objc2_web_kit::{
@@ -19,6 +17,7 @@ use objc2_web_kit::WKWebView;
 use crate::{
   PageLoadEvent, WryWebView, url_from_webview,
   wkwebview::{
+    PendingScripts,
     download::{navigation_download_action, navigation_download_response},
     navigation::{
       did_commit_navigation, did_finish_navigation, navigation_policy, navigation_policy_response,
@@ -30,7 +29,7 @@ use crate::{
 use super::wry_download_delegate::WryDownloadDelegate;
 
 pub struct WryNavigationDelegateIvars {
-  pub pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
+  pub pending_scripts: PendingScripts,
   pub has_download_handler: bool,
   pub navigation_policy_function: Box<dyn Fn(String) -> bool>,
   pub download_delegate: Option<Retained<WryDownloadDelegate>>,
@@ -108,7 +107,7 @@ impl WryNavigationDelegate {
   #[allow(clippy::too_many_arguments)]
   pub fn new(
     webview: Retained<WryWebView>,
-    pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
+    pending_scripts: PendingScripts,
     has_download_handler: bool,
     navigation_handler: Option<Box<dyn Fn(String) -> bool>>,
     download_delegate: Option<Retained<WryDownloadDelegate>>,
