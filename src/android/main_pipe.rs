@@ -72,6 +72,7 @@ pub fn register_activity_proxy(
   if let Some(proxy) = activity_proxy.get_mut(&id) {
     proxy.activity = activity;
     proxy.window_manager = window_manager;
+    proxy.webview = None;
     proxy.java_vm = vm.get_java_vm_pointer() as *mut _;
   } else {
     let proxy = ActivityProxy::new(vm, activity, window_manager);
@@ -111,6 +112,17 @@ pub fn get_webview(activity_id: ActivityId) -> Option<GlobalRef> {
     .webview
     .as_ref()
     .cloned()
+}
+
+pub fn clear_webview_for_activity(env: &mut JNIEnv, activity_id: ActivityId, activity: &JObject) {
+  let mut proxies = ACTIVITY_PROXY.lock().unwrap();
+  if let Some(proxy) = proxies.get_mut(&activity_id)
+    && env
+      .is_same_object(proxy.activity.as_obj(), activity)
+      .unwrap_or(false)
+  {
+    proxy.webview = None;
+  }
 }
 
 pub struct MainPipe<'a> {

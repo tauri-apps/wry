@@ -16,6 +16,9 @@ class Ipc(val webView: RustWebView, val webViewClient: RustWebViewClient) {
     init {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(webView, "ipc", setOf("*")) { _, message, sourceOrigin, isMainFrame, _ ->
+                if (webView.isDestroyed) {
+                    return@addWebMessageListener
+                }
                 // getData throws on ArrayBuffer payloads.
                 val body = try { message.data } catch (e: IllegalStateException) { null }
                 body?.let { m ->
@@ -23,7 +26,11 @@ class Ipc(val webView: RustWebView, val webViewClient: RustWebViewClient) {
                     // Keep the UI thread available for handlers that wait on the main pipe.
                     // TODO: call the handler on the UI thread once WebView methods called from IPC handlers no longer wait on it,
                     // as with the event loop on the UI thread in https://github.com/tauri-apps/tao/issues/1402.
-                    dispatcher.execute { Rust.ipc(webView.id, url, m) }
+                    dispatcher.execute {
+                        if (!webView.isDestroyed) {
+                            Rust.ipc(webView.id, url, m)
+                        }
+                    }
                 }
             }
         } else {
@@ -35,6 +42,9 @@ class Ipc(val webView: RustWebView, val webViewClient: RustWebViewClient) {
 
     @JavascriptInterface
     fun postMessage(message: String?) {
+        if (webView.isDestroyed) {
+            return
+        }
         message?.let {m ->
             // we're not using WebView::getUrl() here because it needs to be executed on the main thread
             // and it would slow down the Ipc
