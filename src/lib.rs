@@ -348,6 +348,7 @@ mod custom_protocol_workaround;
 mod error;
 #[cfg(any(target_os = "android", test))]
 mod inject_initialization_scripts;
+mod load;
 mod permissions;
 mod proxy;
 #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
@@ -408,6 +409,7 @@ pub use cookie;
 pub use dpi;
 pub use error::*;
 pub use http;
+pub use load::LoadError;
 pub use permissions::{PermissionKind, PermissionResponse};
 pub use proxy::{ProxyConfig, ProxyEndpoint};
 pub use web_context::WebContext;
@@ -1469,6 +1471,23 @@ impl<'a> WebViewBuilder<'a> {
   }
 
   /// Set a handler to process page loading events.
+  ///
+  /// The handler receives the event and the URL of the page. For [`PageLoadEvent::Failed`] it is
+  /// the URL that failed to load, empty when the platform does not report it.
+  ///
+  /// Only the main frame is reported. Cancelled loads, for example when the user navigates away
+  /// before the page loaded, are not failures.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Windows**: Neither [`PageLoadEvent::Finished`] nor [`PageLoadEvent::Failed`] is emitted
+  ///   when a load is cancelled, by the navigation handler for example, or when WebView2 ends it as
+  ///   aborted: a navigation that became a download, one that was superseded, and the one it starts
+  ///   again after a network error. On WebView2 Runtime versions without
+  ///   `ICoreWebView2NavigationCompletedEventArgs2`, some HTTP error responses may be reported as
+  ///   [`PageLoadEvent::Failed`].
+  /// - **Linux / Android**: [`PageLoadEvent::Finished`] is also emitted for a cancelled load.
+  /// - **Android**: [`PageLoadEvent::Finished`] is also emitted for a rejected certificate.
   pub fn with_on_page_load_handler(
     mut self,
     handler: impl Fn(PageLoadEvent, String) + 'static,
@@ -2664,12 +2683,17 @@ pub enum Theme {
 /// Each value can be 0..255 inclusive.
 pub type RGBA = (u8, u8, u8, u8);
 
-/// Type of of page loading event
+/// Type of page loading event
 pub enum PageLoadEvent {
   /// Indicates that the content of the page has started loading
   Started,
-  /// Indicates that the page content has finished loading
+  /// Indicates that the page content has finished loading. A response with an HTTP error status
+  /// (404, 500, ...) is a page like any other
   Finished,
+  /// Indicates that the page could not be loaded, or not completely. Emitted instead of
+  /// [`PageLoadEvent::Finished`], also when the platform shows its built-in error page.
+  /// [`PageLoadEvent::Started`] may not have been emitted before
+  Failed(LoadError),
 }
 
 /// Background throttling policy
