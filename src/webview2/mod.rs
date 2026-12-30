@@ -334,7 +334,6 @@ impl InnerWebView {
   ) -> Result<ICoreWebView2Environment> {
     let data_directory = attributes
       .context
-      .as_deref()
       .and_then(|context| context.data_directory())
       .map(HSTRING::from);
 
