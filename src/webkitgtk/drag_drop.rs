@@ -8,10 +8,14 @@ use std::{
   rc::Rc,
 };
 
-use gtk::{glib::GString, prelude::*};
+use gtk::prelude::*;
 use webkit2gtk::WebView;
 
 use crate::DragDropEvent;
+
+// `info` values WebKitGTK registers its drop targets with (`DropTargetType` in DropTargetGtk3.cpp).
+const URI_LIST: u32 = 2;
+const NETSCAPE_URL: u32 = 3;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Debug)]
 enum DragControllerState {
@@ -75,10 +79,21 @@ pub(crate) fn connect_drag_event(webview: &WebView, handler: Box<dyn Fn(DragDrop
 
   {
     let controller = controller.clone();
-    webview.connect_drag_data_received(move |_, _, _, _, data, info, _| {
-      if info == 2 {
-        let uris = data.uris();
-        let paths = uris.iter().map(path_buf_from_uri).collect::<Vec<_>>();
+    webview.connect_drag_data_received(move |_, ctx, _, _, data, info, _| {
+      let paths = match info {
+        URI_LIST => data
+          .uris()
+          .iter()
+          .map(|uri| path_buf_from_uri(uri))
+          .collect(),
+        // Browsers offer a dragged link as `_NETSCAPE_URL`, without `text/uri-list`.
+        NETSCAPE_URL if !offers_uri_list(ctx) => netscape_url(&data.data())
+          .map(|url| vec![path_buf_from_uri(&url)])
+          .unwrap_or_default(),
+        _ => Vec::new(),
+      };
+
+      if info == URI_LIST || !paths.is_empty() {
         controller.enter();
         controller.call(DragDropEvent::Enter {
           paths: paths.clone(),
@@ -133,11 +148,38 @@ pub(crate) fn connect_drag_event(webview: &WebView, handler: Box<dyn Fn(DragDrop
   });
 }
 
-fn path_buf_from_uri(gstr: &GString) -> PathBuf {
-  let path = gstr.as_str();
-  let path = path.strip_prefix("file://").unwrap_or(path);
+fn offers_uri_list(ctx: &gtk::gdk::DragContext) -> bool {
+  ctx
+    .list_targets()
+    .iter()
+    .any(|target| target.name() == "text/uri-list")
+}
+
+/// `_NETSCAPE_URL` data is the URL, optionally followed by a newline and the link title.
+fn netscape_url(data: &[u8]) -> Option<String> {
+  let data = String::from_utf8_lossy(data);
+  let url = data.lines().next()?.trim_matches(['\0', ' ']);
+  (!url.is_empty()).then(|| url.to_string())
+}
+
+fn path_buf_from_uri(uri: &str) -> PathBuf {
+  let path = uri.strip_prefix("file://").unwrap_or(uri);
   let path = percent_encoding::percent_decode(path.as_bytes())
     .decode_utf8_lossy()
     .to_string();
   PathBuf::from(path)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::netscape_url;
+
+  #[test]
+  fn netscape_url_takes_the_first_line() {
+    let url = Some("https://tauri.app/".to_string());
+    assert_eq!(netscape_url(b"https://tauri.app/\nTauri"), url);
+    assert_eq!(netscape_url(b"https://tauri.app/"), url);
+    assert_eq!(netscape_url(b""), None);
+    assert_eq!(netscape_url(b"\nTauri"), None);
+  }
 }
