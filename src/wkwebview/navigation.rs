@@ -84,20 +84,36 @@ pub(crate) fn navigation_policy(
       return;
     };
 
-    if should_download {
-      let has_download_handler = this.ivars().has_download_handler;
-      if has_download_handler {
-        (*handler).call((WKNavigationActionPolicy::Download,));
-      } else {
-        (*handler).call((WKNavigationActionPolicy::Cancel,));
-      }
+    let ivars = this.ivars();
+    let policy = action_policy(
+      should_download,
+      ivars.has_download_handler,
+      action.targetFrame().is_none() && ivars.has_new_window_handler,
+      || (ivars.navigation_policy_function)(url.to_string()),
+    );
+    (*handler).call((policy,));
+  }
+}
+
+/// An action that opens a new window has no target frame. WebKit sends it here first, then to
+/// `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:`. With a new window
+/// handler set, that handler decides, so the navigation handler does not get the action.
+fn action_policy(
+  should_download: bool,
+  has_download_handler: bool,
+  opens_new_window: bool,
+  allows_navigation: impl FnOnce() -> bool,
+) -> WKNavigationActionPolicy {
+  if should_download {
+    if has_download_handler {
+      WKNavigationActionPolicy::Download
     } else {
-      let function = &this.ivars().navigation_policy_function;
-      match function(url.to_string()) {
-        true => (*handler).call((WKNavigationActionPolicy::Allow,)),
-        false => (*handler).call((WKNavigationActionPolicy::Cancel,)),
-      };
+      WKNavigationActionPolicy::Cancel
     }
+  } else if opens_new_window || allows_navigation() {
+    WKNavigationActionPolicy::Allow
+  } else {
+    WKNavigationActionPolicy::Cancel
   }
 }
 
@@ -155,5 +171,57 @@ pub(crate) fn web_content_process_did_terminate(
     &this.ivars().on_web_content_process_terminate_handler
   {
     on_web_content_process_terminate();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::cell::Cell;
+
+  /// The policy, and whether the navigation handler got the action.
+  fn decide(
+    should_download: bool,
+    opens_new_window: bool,
+    allows: bool,
+  ) -> (WKNavigationActionPolicy, bool) {
+    let asked = Cell::new(false);
+    let policy = action_policy(should_download, true, opens_new_window, || {
+      asked.set(true);
+      allows
+    });
+    (policy, asked.get())
+  }
+
+  #[test]
+  fn new_window_action_skips_navigation_handler() {
+    assert_eq!(
+      decide(false, true, false),
+      (WKNavigationActionPolicy::Allow, false)
+    );
+  }
+
+  #[test]
+  fn navigation_handler_decides_navigation() {
+    assert_eq!(
+      decide(false, false, true),
+      (WKNavigationActionPolicy::Allow, true)
+    );
+    assert_eq!(
+      decide(false, false, false),
+      (WKNavigationActionPolicy::Cancel, true)
+    );
+  }
+
+  #[test]
+  fn download_skips_navigation_handler() {
+    assert_eq!(
+      decide(true, true, false),
+      (WKNavigationActionPolicy::Download, false)
+    );
+    assert_eq!(
+      action_policy(true, false, false, || true),
+      WKNavigationActionPolicy::Cancel
+    );
   }
 }

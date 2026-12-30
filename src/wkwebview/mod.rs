@@ -668,6 +668,8 @@ impl InnerWebView {
         webview.clone(),
         pending_scripts.clone(),
         has_download_handler,
+        // Only macOS answers `webView:createWebViewWithConfiguration:...`.
+        cfg!(target_os = "macos") && attributes.new_window_req_handler.is_some(),
         attributes.navigation_handler,
         download_delegate.clone(),
         attributes.on_page_load_handler,
