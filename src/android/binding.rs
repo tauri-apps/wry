@@ -17,8 +17,8 @@ use ndk::looper::{FdEvent, ThreadLooper};
 use std::os::fd::{AsFd, AsRawFd};
 
 use super::{
-  ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, IPC, ON_LOAD_HANDLER,
-  PERMISSION_HANDLER, REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE,
+  ASSET_LOADER_DOMAIN, CUSTOM_PROTOCOL_HOSTS, EVAL_CALLBACKS, ON_LOAD_HANDLER, PERMISSION_HANDLER,
+  REQUEST_HANDLER, TITLE_CHANGE_HANDLER, URL_LOADING_OVERRIDE, dispatch_ipc,
   main_pipe::{MAIN_PIPE, MainPipe},
 };
 
@@ -281,14 +281,18 @@ pub unsafe fn onFirstActivityCreateWry(env: JNIEnv, _: JClass) {
 
     looper
       .add_fd_with_callback(MAIN_PIPE[0].as_fd(), FdEvent::INPUT, move |fd, _event| {
-        let mut buf = [0u8];
-        if libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len())
-          == buf.len() as libc::ssize_t
-        {
+        let mut buf = [0u8; 4096];
+        let read = libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len());
+        if read > 0 {
           // unregister itself on errors
           main_pipe.recv().is_ok()
+        } else if read < 0 {
+          // A transient read error must not unregister the looper callback.
+          matches!(
+            std::io::Error::last_os_error().kind(),
+            std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+          )
         } else {
-          // unregister itself
           false
         }
       })
@@ -418,13 +422,11 @@ pub unsafe fn ipc(mut env: JNIEnv, _: JClass, webview_id: JString, url: JString,
       let url = url.to_string_lossy().to_string();
       let body = body.to_string_lossy().to_string();
       let webview_id = webview_id.to_string_lossy().to_string();
-      if let Some(ipc) = IPC.lock().unwrap().get(&webview_id) {
-        match Request::builder().uri(url).body(body) {
-          Ok(request) => (ipc.handler)(request),
-          Err(_error) => {
-            #[cfg(feature = "tracing")]
-            tracing::warn!("WebView received invalid IPC request: {_error}")
-          }
+      match Request::builder().uri(url).body(body) {
+        Ok(request) => dispatch_ipc(&webview_id, request),
+        Err(_error) => {
+          #[cfg(feature = "tracing")]
+          tracing::warn!("WebView received invalid IPC request: {_error}")
         }
       }
     }

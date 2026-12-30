@@ -12,6 +12,7 @@ use jni::{
 use std::{
   collections::BTreeMap,
   ffi::c_void,
+  io,
   os::unix::prelude::*,
   sync::{Arc, LazyLock, Mutex},
 };
@@ -23,10 +24,18 @@ pub type ActivityId = i32;
 static CHANNEL: LazyLock<(
   Sender<(ActivityId, WebViewMessage)>,
   Receiver<(ActivityId, WebViewMessage)>,
-)> = LazyLock::new(|| bounded(8));
+)> = LazyLock::new(unbounded);
 pub static MAIN_PIPE: LazyLock<[OwnedFd; 2]> = LazyLock::new(|| {
   let mut pipe: [RawFd; 2] = Default::default();
-  unsafe { libc::pipe(pipe.as_mut_ptr()) };
+  // Messages can be queued by the looper thread itself during onDestroy.
+  // Wakeups must not block when that thread is unable to read the pipe.
+  let result = unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+  assert_eq!(
+    result,
+    0,
+    "failed to create main pipe: {}",
+    io::Error::last_os_error()
+  );
   unsafe { pipe.map(|fd| OwnedFd::from_raw_fd(fd)) }
 });
 
@@ -121,13 +130,23 @@ impl<'a> MainPipe<'a> {
   pub(crate) fn send(activity_id: ActivityId, message: WebViewMessage) {
     const BYTE: [u8; 1] = [0];
     if CHANNEL.0.send((activity_id, message)).is_ok() {
-      unsafe {
-        libc::write(
-          MAIN_PIPE[1].as_raw_fd(),
-          BYTE.as_ptr() as *const _,
-          BYTE.len(),
-        )
-      };
+      loop {
+        let written = unsafe {
+          libc::write(
+            MAIN_PIPE[1].as_raw_fd(),
+            BYTE.as_ptr() as *const _,
+            BYTE.len(),
+          )
+        };
+        if written >= 0 {
+          break;
+        }
+        // A full pipe already has a pending wakeup. recv drains the queue,
+        // so no additional byte is needed for this message.
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+          break;
+        }
+      }
     }
   }
 
@@ -643,3 +662,65 @@ struct SendEnteredSpan(tracing::span::EnteredSpan);
 
 #[cfg(feature = "tracing")]
 unsafe impl Send for SendEnteredSpan {}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn main_pipe_send_does_not_wait_for_its_reader() {
+    // Queue enough messages to fill even the wakeup pipe without reading it,
+    // as when the looper thread is inside an activity lifecycle callback.
+    let capacity = unsafe { libc::fcntl(MAIN_PIPE[1].as_raw_fd(), libc::F_GETPIPE_SZ) };
+    assert!(capacity > 0);
+    let count = capacity + 1;
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let sender = std::thread::spawn(move || {
+      for id in 0..count {
+        MainPipe::send(
+          id,
+          WebViewMessage::OnDestroy {
+            activity_id: id,
+            webview_id: String::new(),
+            is_changing_configurations: false,
+          },
+        );
+      }
+      done_tx.send(()).unwrap();
+    });
+    done_rx
+      .recv_timeout(std::time::Duration::from_secs(10))
+      .expect("a send blocked while no reader was running");
+    sender.join().unwrap();
+    for id in 0..count {
+      let (queued_id, message) = CHANNEL.1.try_recv().unwrap();
+      assert_eq!(queued_id, id);
+      assert!(
+        matches!(message, WebViewMessage::OnDestroy { activity_id, .. } if activity_id == id)
+      );
+    }
+    assert!(CHANNEL.1.is_empty());
+    // At least one notification must be pending even when further writes
+    // could not fit. Drain it so the global pipe is clean for other tests.
+    let mut buffer = [0u8; 4096];
+    let mut read_any = false;
+    loop {
+      let read = unsafe {
+        libc::read(
+          MAIN_PIPE[0].as_raw_fd(),
+          buffer.as_mut_ptr().cast(),
+          buffer.len(),
+        )
+      };
+      if read > 0 {
+        read_any = true;
+      } else if read < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+        continue;
+      } else {
+        assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+        break;
+      }
+    }
+    assert!(read_any);
+  }
+}
