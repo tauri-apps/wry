@@ -106,6 +106,7 @@ extern "C" fn start_task(
 
     // Get body
     let mut sent_form_body = Vec::new();
+    let mut body_stream_failed = false;
     let body = request.HTTPBody();
     let body_stream = request.HTTPBodyStream();
     if let Some(body) = body {
@@ -113,10 +114,18 @@ extern "C" fn start_task(
     } else if let Some(body_stream) = body_stream {
       body_stream.open();
 
-      let mut buf = [0u8; 128];
-      while body_stream.hasBytesAvailable() {
+      // Read until the stream reports its end (0) or an error (-1). `hasBytesAvailable` being
+      // false only means nothing is buffered right now, not that the body ended, and small reads
+      // make large bodies slow on the main thread.
+      const BODY_STREAM_CHUNK: usize = 1 << 20;
+      let mut buf = vec![0u8; BODY_STREAM_CHUNK];
+      loop {
         let count =
           unsafe { body_stream.read_maxLength(NonNull::new(buf.as_mut_ptr()).unwrap(), buf.len()) };
+        if count <= 0 {
+          body_stream_failed = count < 0;
+          break;
+        }
         sent_form_body.extend_from_slice(&buf[..count as usize]);
       }
 
@@ -136,6 +145,18 @@ extern "C" fn start_task(
     }
 
     let task = Task::start(webview.mtm(), task);
+
+    // Don't hand the handler a truncated body as if it were whole.
+    if body_stream_failed {
+      #[cfg(feature = "tracing")]
+      tracing::error!(
+        ?url,
+        "Couldn't read the custom protocol request body, failing the request"
+      );
+      task.error(webview.mtm());
+      return;
+    }
+
     let responder: Box<dyn FnOnce(HttpResponse<Cow<'static, [u8]>>) + Send> =
       Box::new(move |sent_response| {
         #[cfg(feature = "tracing")]
