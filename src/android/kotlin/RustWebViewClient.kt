@@ -91,7 +91,9 @@ class RustWebViewClient(webView: RustWebView, context: Context): WebViewClient()
             view.loadUrl(request.url.toString())
             return true
         }
-        return Rust.shouldOverride((view as RustWebView).id, request.url.toString())
+        // this overload only runs on API level 24+; the check is for Lint
+        val redirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect
+        return Rust.shouldOverrideRequest((view as RustWebView).id, request.url.toString(), request.isForMainFrame, request.hasGesture(), redirect)
     }
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {

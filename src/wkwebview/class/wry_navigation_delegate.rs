@@ -17,7 +17,7 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 use objc2_web_kit::WKWebView;
 
 use crate::{
-  PageLoadEvent, WryWebView, url_from_webview,
+  NavigationRequest, PageLoadEvent, WryWebView, url_from_webview,
   wkwebview::{
     download::{navigation_download_action, navigation_download_response},
     navigation::{
@@ -32,7 +32,7 @@ use super::wry_download_delegate::WryDownloadDelegate;
 pub struct WryNavigationDelegateIvars {
   pub pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
   pub has_download_handler: bool,
-  pub navigation_policy_function: Box<dyn Fn(String) -> bool>,
+  pub navigation_policy_function: Option<Box<dyn Fn(NavigationRequest) -> bool>>,
   pub download_delegate: Option<Retained<WryDownloadDelegate>>,
   pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent)>>,
   pub on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
@@ -110,18 +110,12 @@ impl WryNavigationDelegate {
     webview: Retained<WryWebView>,
     pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
     has_download_handler: bool,
-    navigation_handler: Option<Box<dyn Fn(String) -> bool>>,
+    navigation_handler: Option<Box<dyn Fn(NavigationRequest) -> bool>>,
     download_delegate: Option<Retained<WryDownloadDelegate>>,
     on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent, String)>>,
     on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
     mtm: MainThreadMarker,
   ) -> Retained<Self> {
-    let navigation_policy_function = Box::new(move |url: String| -> bool {
-      navigation_handler
-        .as_ref()
-        .is_none_or(|navigation_handler| (navigation_handler)(url))
-    });
-
     let on_page_load_handler = if let Some(handler) = on_page_load_handler {
       let custom_handler = Box::new(move |event| {
         handler(event, url_from_webview(&webview).unwrap_or_default());
@@ -145,7 +139,7 @@ impl WryNavigationDelegate {
       .alloc::<WryNavigationDelegate>()
       .set_ivars(WryNavigationDelegateIvars {
         pending_scripts,
-        navigation_policy_function,
+        navigation_policy_function: navigation_handler,
         has_download_handler,
         download_delegate,
         on_page_load_handler,
