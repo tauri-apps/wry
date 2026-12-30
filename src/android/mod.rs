@@ -69,7 +69,6 @@ macro_rules! define_static_handlers {
 }
 
 define_static_handlers! {
-  IPC = UnsafeIpc { handler: Box<dyn Fn(Request<String>)> };
   REQUEST_HANDLER = UnsafeRequestHandler { handler: Arc<dyn Fn(&str, Request<Vec<u8>>, bool) -> Option<HttpResponse<Cow<'static, [u8]>>> + Send + Sync> };
   TITLE_CHANGE_HANDLER = UnsafeTitleHandler { handler: Box<dyn Fn(String)> };
   URL_LOADING_OVERRIDE = UnsafeUrlLoadingOverride { handler: Box<dyn Fn(String) -> bool> };
@@ -80,6 +79,29 @@ define_static_handlers! {
   WebviewId, ASSET_LOADER_DOMAIN = String;
   WebviewId, CUSTOM_PROTOCOL_HOSTS = CustomProtocolHosts;
   ActivityId, WEBVIEW_ATTRIBUTES = CreateWebViewAttributes;
+}
+
+// Keep callback invocation serialized, but do not hold the registry lock while
+// user code runs: it can synchronously wait for a main-thread operation.
+static IPC: LazyLock<Mutex<HashMap<WebviewId, Arc<UnsafeIpc>>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
+static IPC_DISPATCH: Mutex<()> = Mutex::new(());
+
+struct UnsafeIpc {
+  handler: Box<dyn Fn(Request<String>)>,
+}
+
+// The Android IPC binding already transfers these callbacks between threads.
+// IPC_DISPATCH preserves the previous serialization of handler invocations.
+unsafe impl Send for UnsafeIpc {}
+unsafe impl Sync for UnsafeIpc {}
+
+fn dispatch_ipc(webview_id: &str, request: Request<String>) {
+  let _dispatch = IPC_DISPATCH.lock().unwrap();
+  let handler = IPC.lock().unwrap().get(webview_id).cloned();
+  if let Some(ipc) = handler {
+    (ipc.handler)(request);
+  }
 }
 
 static PACKAGE: OnceLock<String> = OnceLock::new();
@@ -309,7 +331,7 @@ impl InnerWebView {
       IPC
         .lock()
         .unwrap()
-        .insert(id.clone(), UnsafeIpc::new(Box::new(i)));
+        .insert(id.clone(), Arc::new(UnsafeIpc { handler: i }));
     }
 
     if let Some(i) = attributes.document_title_changed_handler {
@@ -577,4 +599,42 @@ where
     first_activity_id().unwrap_or_default(),
     WebViewMessage::Jni(Box::new(func)),
   );
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn destroy_webview_does_not_wait_for_active_ipc_handler() {
+    let webview_id = "ipc-destroy-test".to_string();
+    let (started_tx, started_rx) = channel();
+    let (resume_tx, resume_rx) = channel();
+    let (destroyed_tx, destroyed_rx) = channel();
+    IPC.lock().unwrap().insert(
+      webview_id.clone(),
+      Arc::new(UnsafeIpc {
+        handler: Box::new(move |_| {
+          started_tx.send(()).unwrap();
+          resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }),
+      }),
+    );
+
+    let ipc_id = webview_id.clone();
+    let handler = std::thread::spawn(move || dispatch_ipc(&ipc_id, Request::new(String::new())));
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // The handler simulates synchronous work waiting for the UI thread, which
+    // must be free to unregister the webview instead of waiting for that handler.
+    let destroy = std::thread::spawn(move || {
+      destroy_webview(-1, &webview_id);
+      destroyed_tx.send(()).unwrap();
+    });
+    let result = destroyed_rx.recv_timeout(Duration::from_secs(5));
+    resume_tx.send(()).unwrap();
+    handler.join().unwrap();
+    destroy.join().unwrap();
+    assert!(result.is_ok(), "destruction waited for the IPC handler");
+  }
 }
