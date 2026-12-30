@@ -3,19 +3,26 @@
 // SPDX-License-Identifier: MIT
 
 #[cfg(target_os = "macos")]
-use std::{cell::RefCell, ptr::null_mut, rc::Rc};
+use std::{
+  cell::RefCell,
+  ptr::{null, null_mut},
+  rc::Rc,
+};
 
 use block2::Block;
 #[cfg(target_os = "macos")]
-use objc2::ClassType;
+use objc2::{ClassType, runtime::Bool};
 use objc2::{
   DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject,
 };
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel, NSWindowDelegate};
+use objc2_app_kit::{
+  NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSTextField,
+  NSWindowDelegate,
+};
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
 #[cfg(target_os = "macos")]
-use objc2_foundation::{NSArray, NSURL};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 
 #[cfg(target_os = "macos")]
 use objc2_web_kit::WKOpenPanelParameters;
@@ -129,6 +136,71 @@ define_class!(
             (*handler).call((null_mut(),));
           }
         }
+      }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+    fn run_javascript_alert_panel(
+      &self,
+      _webview: &WryWebView,
+      message: &NSString,
+      _frame: &WKFrameInfo,
+      completion_handler: &Block<dyn Fn()>,
+    ) {
+      let alert = NSAlert::new(self.mtm());
+      alert.setMessageText(message);
+      alert.runModal();
+      (*completion_handler).call(());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+    fn run_javascript_confirm_panel(
+      &self,
+      _webview: &WryWebView,
+      message: &NSString,
+      _frame: &WKFrameInfo,
+      completion_handler: &Block<dyn Fn(Bool)>,
+    ) {
+      let alert = NSAlert::new(self.mtm());
+      alert.setMessageText(message);
+      alert.addButtonWithTitle(ns_string!("OK"));
+      alert.addButtonWithTitle(ns_string!("Cancel"));
+      let accepted = alert.runModal() == NSAlertFirstButtonReturn;
+      (*completion_handler).call((Bool::new(accepted),));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+    fn run_javascript_text_input_panel(
+      &self,
+      _webview: &WryWebView,
+      prompt: &NSString,
+      default_text: Option<&NSString>,
+      _frame: &WKFrameInfo,
+      completion_handler: &Block<dyn Fn(*const NSString)>,
+    ) {
+      let mtm = self.mtm();
+      let alert = NSAlert::new(mtm);
+      alert.setMessageText(prompt);
+      alert.addButtonWithTitle(ns_string!("OK"));
+      alert.addButtonWithTitle(ns_string!("Cancel"));
+      let field = NSTextField::initWithFrame(
+        mtm.alloc::<NSTextField>(),
+        NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 24.0)),
+      );
+      if let Some(default_text) = default_text {
+        field.setStringValue(default_text);
+      }
+      alert.setAccessoryView(Some(&field));
+      alert.layout();
+      alert.window().setInitialFirstResponder(Some(&field));
+      if alert.runModal() == NSAlertFirstButtonReturn {
+        let value = field.stringValue();
+        (*completion_handler).call((Retained::as_ptr(&value),));
+      } else {
+        (*completion_handler).call((null(),));
       }
     }
 
