@@ -39,6 +39,7 @@ object Rust {
     @JvmStatic external fun shouldOverride(webviewId: String, url: String): Boolean
     @JvmStatic external fun onPageLoading(webviewId: String, url: String)
     @JvmStatic external fun onPageLoaded(webviewId: String, url: String)
+    @JvmStatic external fun onHistoryChanged(webviewId: String, canGoBack: Boolean, canGoForward: Boolean)
     @JvmStatic external fun onEval(webviewId: String, id: Int, result: String)
 
     @JvmStatic external fun handleReceivedTitle(webviewId: String, title: String)

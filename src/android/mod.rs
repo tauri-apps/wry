@@ -4,7 +4,7 @@
 
 use super::{PageLoadEvent, RGBA, WebViewAttributes};
 use crate::{
-  Error, PermissionKind, PermissionResponse, RequestAsyncResponder, Result,
+  Error, HistoryState, PermissionKind, PermissionResponse, RequestAsyncResponder, Result,
   custom_protocol_workaround, inject_initialization_scripts::inject_scripts_into_html,
 };
 use crossbeam_channel::*;
@@ -74,6 +74,7 @@ define_static_handlers! {
   TITLE_CHANGE_HANDLER = UnsafeTitleHandler { handler: Box<dyn Fn(String)> };
   URL_LOADING_OVERRIDE = UnsafeUrlLoadingOverride { handler: Box<dyn Fn(String) -> bool> };
   ON_LOAD_HANDLER = UnsafeOnPageLoadHandler { handler: Box<dyn Fn(PageLoadEvent, String)> };
+  HISTORY_CHANGED_HANDLER = UnsafeHistoryChangedHandler { handler: Box<dyn Fn(HistoryState)> };
   PERMISSION_HANDLER = UnsafePermissionHandler { handler: Box<dyn Fn(PermissionKind) -> PermissionResponse> };
 }
 define_static_handlers! {
@@ -96,6 +97,7 @@ pub fn destroy_webview(activity_id: ActivityId, webview_id: &WebviewId) {
   TITLE_CHANGE_HANDLER.lock().unwrap().remove(webview_id);
   URL_LOADING_OVERRIDE.lock().unwrap().remove(webview_id);
   ON_LOAD_HANDLER.lock().unwrap().remove(webview_id);
+  HISTORY_CHANGED_HANDLER.lock().unwrap().remove(webview_id);
   PERMISSION_HANDLER.lock().unwrap().remove(webview_id);
   ASSET_LOADER_DOMAIN.lock().unwrap().remove(webview_id);
   CUSTOM_PROTOCOL_HOSTS.lock().unwrap().remove(webview_id);
@@ -331,6 +333,13 @@ impl InnerWebView {
         .lock()
         .unwrap()
         .insert(id.clone(), UnsafeOnPageLoadHandler::new(h));
+    }
+
+    if let Some(h) = attributes.history_changed_handler {
+      HISTORY_CHANGED_HANDLER
+        .lock()
+        .unwrap()
+        .insert(id.clone(), UnsafeHistoryChangedHandler::new(h));
     }
 
     if let Some(permission_handler) = attributes.permission_handler {
