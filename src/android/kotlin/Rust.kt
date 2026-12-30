@@ -30,6 +30,13 @@ object Rust {
 
     @JvmStatic external fun onFirstActivityCreateWry()
     @JvmStatic external fun onWebviewDestroy(activity: WryActivity, webviewId: String)
+    @JvmStatic external fun onRenderProcessGone(
+        activity: WryActivity?,
+        webview: RustWebView,
+        webviewId: String,
+        didCrash: Boolean,
+        rendererPriorityAtExit: Int
+    )
 
     @JvmStatic external fun ipc(webviewId: String, url: String, message: String)
 
