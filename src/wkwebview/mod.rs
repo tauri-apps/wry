@@ -366,10 +366,7 @@ impl InnerWebView {
       let webview = WryWebView::alloc(mtm).set_ivars(WryWebViewIvars {
         is_child,
         #[cfg(target_os = "macos")]
-        drag_drop_handler: match attributes.drag_drop_handler {
-          Some(handler) => handler,
-          None => Box::new(|_| false),
-        },
+        drag_drop_handler: attributes.drag_drop_handler,
         #[cfg(target_os = "macos")]
         accept_first_mouse: Bool::new(attributes.accept_first_mouse),
         #[cfg(target_os = "ios")]

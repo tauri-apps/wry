@@ -66,17 +66,28 @@ pub(crate) unsafe fn collect_paths(drag_info: &ProtocolObject<dyn NSDraggingInfo
   }
 }
 
+/// Calls the app's drag drop handler. `None` when the app installed none.
+fn call_handler(this: &WryWebView, event: impl FnOnce() -> DragDropEvent) -> Option<bool> {
+  this
+    .ivars()
+    .drag_drop_handler
+    .as_ref()
+    .map(|handler| handler(event()))
+}
+
 pub(crate) fn dragging_entered(
   this: &WryWebView,
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> NSDragOperation {
-  let paths = unsafe { collect_paths(drag_info) };
   let dl = drag_info.draggingLocation();
   let frame: NSRect = this.frame();
   let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
 
-  let listener = &this.ivars().drag_drop_handler;
-  if !listener(DragDropEvent::Enter { paths, position }) {
+  let handled = call_handler(this, || DragDropEvent::Enter {
+    paths: unsafe { collect_paths(drag_info) },
+    position,
+  });
+  if handled != Some(true) {
     // Reject the Wry file drop (invoke the OS default behaviour)
     unsafe { objc2::msg_send![super(this), draggingEntered: drag_info] }
   } else {
@@ -92,11 +103,13 @@ pub(crate) fn dragging_updated(
   let frame: NSRect = this.frame();
   let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
 
-  let listener = &this.ivars().drag_drop_handler;
-  if !listener(DragDropEvent::Over { position }) {
+  let handled = call_handler(this, || DragDropEvent::Over { position });
+  if handled != Some(true) {
     unsafe {
       let os_operation = objc2::msg_send![super(this), draggingUpdated: drag_info];
-      if os_operation == NSDragOperation::None {
+      // Without a drag drop handler, WebKit's answer stands: `None` where the page refuses the drop, so the
+      // pointer shows no "copy" badge there (tauri-apps/wry#1967).
+      if handled.is_some() && os_operation == NSDragOperation::None {
         // 0 will be returned for a drop on any arbitrary location on the webview.
         // We'll override that with NSDragOperationCopy.
         NSDragOperation::Copy
@@ -115,13 +128,15 @@ pub(crate) fn perform_drag_operation(
   this: &WryWebView,
   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
 ) -> Bool {
-  let paths = unsafe { collect_paths(drag_info) };
   let dl = drag_info.draggingLocation();
   let frame: NSRect = this.frame();
   let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
 
-  let listener = &this.ivars().drag_drop_handler;
-  if !listener(DragDropEvent::Drop { paths, position }) {
+  let handled = call_handler(this, || DragDropEvent::Drop {
+    paths: unsafe { collect_paths(drag_info) },
+    position,
+  });
+  if handled != Some(true) {
     // Reject the Wry drop (invoke the OS default behaviour)
     unsafe { objc2::msg_send![super(this), performDragOperation: drag_info] }
   } else {
@@ -130,8 +145,7 @@ pub(crate) fn perform_drag_operation(
 }
 
 pub(crate) fn dragging_exited(this: &WryWebView, drag_info: &ProtocolObject<dyn NSDraggingInfo>) {
-  let listener = &this.ivars().drag_drop_handler;
-  if !listener(DragDropEvent::Leave) {
+  if call_handler(this, || DragDropEvent::Leave) != Some(true) {
     // Reject the Wry drop (invoke the OS default behaviour)
     unsafe { objc2::msg_send![super(this), draggingExited: drag_info] }
   }
